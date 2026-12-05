@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- No INTERNET permission on purpose: nothing ever leaves the phone. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only to let the built-in file browser read your export. Still no INTERNET permission. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

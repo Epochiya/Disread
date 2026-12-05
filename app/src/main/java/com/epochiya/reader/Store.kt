@@ -198,9 +198,18 @@ object Store {
         }
     }
 
-    fun importFiles(uris: List<Uri>) = runImport { it.importFiles(uris) }
-    fun importTree(uri: Uri) = runImport { it.importTree(uri) }
-    fun importPair(channel: Uri?, messages: Uri) = runImport { it.importPair(channel, messages) }
+    /** "Replace everything": a whole-package import rebuilds this profile from scratch. */
+    var freshImport by mutableStateOf(true)
+    var browsing by mutableStateOf(false)
+
+    fun importFiles(uris: List<Uri>) = runImport(fresh = uris.any { isPackage(it) }) { it.importFiles(uris) }
+    fun importTree(uri: Uri) = runImport(fresh = true) { it.importTree(uri) }
+    fun importPath(f: File) = runImport(fresh = f.isDirectory || f.name.endsWith(".zip", true)) { it.importPath(f) }
+
+    private fun isPackage(u: Uri): Boolean =
+        (app.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: u.toString()).endsWith(".zip", true)
+    fun importPair(channel: Uri?, messages: Uri) = runImport(false) { it.importPair(channel, messages) }
 
     fun importIndex(uri: Uri) = scope.launch {
         try {
@@ -225,12 +234,13 @@ object Store {
     var friends by mutableStateOf(0)
     var importReport by mutableStateOf<String?>(null)
 
-    private fun runImport(block: (Importer) -> Pair<Int, Int>) = scope.launch {
+    private fun runImport(fresh: Boolean = false, block: (Importer) -> Pair<Int, Int>) = scope.launch {
         if (importStatus != null) return@launch
         importStatus = "Reading…"; importProgress = null
         try {
             var imp: Importer? = null
             val (chats, msgs) = withContext(Dispatchers.IO) {
+                if (fresh && freshImport) { importStatus = "Clearing old data…"; db.wipe() }
                 val i = Importer(app, db) { s, p -> scope.launch { importStatus = s; importProgress = p } }
                 imp = i
                 block(i)

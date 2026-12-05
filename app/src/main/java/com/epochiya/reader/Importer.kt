@@ -169,8 +169,66 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     }
 
     private fun zip(u: Uri) {
-        totalBytes = size(u)
-        ctx.contentResolver.openInputStream(u)?.use { raw0 ->
+        ctx.contentResolver.openInputStream(u)?.use { zipStream(it, size(u)) }
+    }
+
+    /** A whole package from storage: a .zip, or a folder (any depth) that holds it. */
+    fun importPath(f: java.io.File): Pair<Int, Int> {
+        if (f.isDirectory) {
+            progress("Looking through the folder…", null)
+            filesTotal = countFiles(f, 0).coerceAtLeast(1)
+            walkFile(f, 0)
+        } else when {
+            f.name.endsWith(".zip", true) -> java.io.FileInputStream(f).use { zipStream(it, f.length()) }
+            f.name.equals("index.json", true) -> f.inputStream().buffered().use { readIndex(it, "index.json") }
+            f.name.equals("user.json", true) -> f.inputStream().buffered().use { readUser(it) }
+            else -> {
+                val id = f.parentFile?.name?.takeIf { it.matches(Regex("c?\\d{6,}")) }?.removePrefix("c")
+                    ?: ("file-" + Integer.toHexString((f.name + f.length()).hashCode())).also { fileNames[it] = "Imported chat" }
+                f.parentFile?.let { java.io.File(it, "channel.json") }?.takeIf { it.isFile }?.let { c ->
+                    safe(c.path) { c.inputStream().buffered().use { readChannel(it, id) } }
+                }
+                f.inputStream().buffered().use { if (f.name.endsWith(".csv", true)) readCsv(it, id) else readMessages(it, id) }
+            }
+        }
+        return finish()
+    }
+
+    private fun isMsg(n: String) = n.equals("messages.json", true) || n.equals("messages.csv", true)
+
+    private fun countFiles(dir: java.io.File, depth: Int): Int {
+        if (depth > 6) return 0
+        val kids = dir.listFiles() ?: return 0
+        return (if (kids.any { it.isFile && isMsg(it.name) }) 1 else 0) + kids.filter { it.isDirectory }.sumOf { countFiles(it, depth + 1) }
+    }
+
+    private fun walkFile(dir: java.io.File, depth: Int) {
+        if (depth > 6) return
+        val kids = dir.listFiles() ?: return
+        foldersSeen++
+        filesSeen += kids.count { it.isFile }
+        kids.firstOrNull { it.isFile && it.name.equals("index.json", true) }?.let { f ->
+            safe(f.path) { f.inputStream().buffered().use { readIndex(it, "index.json (${dir.name})") } }
+        }
+        kids.firstOrNull { it.isFile && it.name.equals("user.json", true) }?.let { f ->
+            safe(f.path) { f.inputStream().buffered().use { readUser(it) } }
+        }
+        val msg = kids.firstOrNull { it.isFile && isMsg(it.name) }
+        kids.firstOrNull { it.isFile && it.name.equals("channel.json", true) }?.let { f ->
+            safe(f.path) { f.inputStream().buffered().use { readChannel(it, if (msg != null) dir.name.removePrefix("c") else null) } }
+        }
+        if (msg != null) {
+            val id = dir.name.removePrefix("c")
+            safe(msg.path) { msg.inputStream().buffered(1 shl 16).use { if (msg.name.endsWith(".csv", true)) readCsv(it, id) else readMessages(it, id) } }
+            filesDone++
+            report("Imported ${"%,d".format(total)} messages…")
+        }
+        for (d in kids) if (d.isDirectory) walkFile(d, depth + 1)
+    }
+
+    private fun zipStream(raw0: InputStream, size: Long) {
+        totalBytes = size
+        raw0.let { raw0 ->
             val raw = Counting(raw0).also { counter = it }
             val z = ZipInputStream(raw.buffered(1 shl 16))
             val keep = object : FilterInputStream(z) { override fun close() {} }

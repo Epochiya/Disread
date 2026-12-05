@@ -135,9 +135,25 @@ fun App() {
 
     val files = rememberLauncherForActivityResultCompat()
     val folder = rememberFolderLauncher()
-    val pickFiles = { files.launch(arrayOf("*/*")) }
+    val pickFiles = { files.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/json", "text/*", "*/*")) }
     val pickFolder = { folder.launch(null) }
     val scope = rememberCoroutineScope()
+    val withApp = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { r ->
+        val d = r.data ?: return@rememberLauncherForActivityResult
+        val uris = buildList {
+            d.clipData?.let { c -> for (i in 0 until c.itemCount) add(c.getItemAt(i).uri) }
+            if (isEmpty()) d.data?.let { add(it) }
+        }
+        if (uris.isNotEmpty()) Store.importFiles(uris)
+    }
+    val pickWithApp = {
+        val get = Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        withApp.launch(Intent.createChooser(get, "Open the ZIP with"))
+    }
+    val browse = { Store.browsing = true }
 
     // Discord's panel model: -1 = profile panel open, 0 = chat, 1 = sidebar open with chat peeking.
     val panel = remember { androidx.compose.animation.core.Animatable(if (chat != null) 0f else 1f) }
@@ -162,7 +178,9 @@ fun App() {
     val needIndex = Store.loaded && Store.indexes.isEmpty() && Store.channels.isEmpty() && !Store.skipIndex
     BoxWithConstraints(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
         if (needIndex) {
-            Onboarding(pickIndex, pickFiles, pickFolder)
+            Onboarding(pickIndex, pickFiles, pickFolder, browse, pickWithApp)
+            if (Store.browsing) FileBrowser { Store.browsing = false }
+            Store.importStatus?.let { ImportOverlay(it) }
             if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
             return@BoxWithConstraints
         }
@@ -170,25 +188,48 @@ fun App() {
         val peekDp = 64.dp
         val span = constraints.maxWidth - with(density) { peekDp.toPx() }
         val f = panel.value
-        val drag = androidx.compose.foundation.gestures.rememberDraggableState { d ->
-            scope.launch { panel.snapTo((panel.value + d / span).coerceIn(-1f, 1f)) }
+        val dragOn = chat != null && !searching
+        fun finish(v: Float) {
+            val cur = panel.value
+            val vf = v / span
+            val target = when {
+                vf > 1.0f -> if (cur < -0.01f) 0f else 1f
+                vf < -1.0f -> if (cur > 0.01f) 0f else -1f
+                else -> listOf(-1f, 0f, 1f).minBy { kotlin.math.abs(it - cur) }
+            }
+            settle(target, vf)
         }
-        // Swipe anywhere: right opens the sidebar, left closes it or opens the profile panel.
+        // Discord-style panel swipe: a sideways drag anywhere is taken before the lists see it
+        // (like Android's onInterceptTouchEvent); vertical drags are left to scroll.
         Box(
-            Modifier.fillMaxSize().draggable(
-                drag, androidx.compose.foundation.gestures.Orientation.Horizontal,
-                enabled = chat != null && !searching,
-                onDragStopped = { v ->
-                    val cur = panel.value
-                    val vf = v / span
-                    val target = when {
-                        vf > 1.2f -> if (cur < -0.01f) 0f else 1f
-                        vf < -1.2f -> if (cur > 0.01f) 0f else -1f
-                        else -> listOf(-1f, 0f, 1f).minBy { kotlin.math.abs(it - cur) }
+            Modifier.fillMaxSize().pointerInput(dragOn, span) {
+                if (!dragOn) return@pointerInput
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var dx = 0f; var dy = 0f; var dragging = false
+                    while (true) {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) break
+                        val d = c.position - c.previousPosition
+                        tracker.addPosition(c.uptimeMillis, c.position)
+                        if (!dragging) {
+                            dx += d.x; dy += d.y
+                            if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) dragging = true
+                            else if (kotlin.math.abs(dy) > slop * 1.5f) break
+                        }
+                        if (dragging) {
+                            c.consume()
+                            val nv = (panel.value + d.x / span).coerceIn(-1f, 1f)
+                            scope.launch { panel.snapTo(nv) }
+                        }
                     }
-                    settle(target, vf)
-                },
-            )
+                    if (dragging) finish(tracker.calculateVelocity().x)
+                }
+            }
         ) {
 
         // Layer 1: sidebar (servers, DMs, Media, You) with the bottom bar.
@@ -255,6 +296,7 @@ fun App() {
                 state = search,
             )
         }
+        if (Store.browsing) FileBrowser { Store.browsing = false }
         Store.importStatus?.let { ImportOverlay(it) }
         Store.viewing?.let { ImageViewer(it) { Store.viewing = null } }
         if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
@@ -267,9 +309,7 @@ fun App() {
             title = { Text("Import messages", color = C.white) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("DROP EVERYTHING", color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    BigButton("Data package ZIP", Icons.Filled.Description) { importMenu = false; pickFiles() }
-                    BigButton("Unzipped package folder", Icons.Filled.Folder) { importMenu = false; pickFolder() }
+                    DropEverything(browse, pickWithApp, pickFiles, pickFolder) { importMenu = false }
                     Text("SELECT & DROP", color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     BigButton("One conversation", Icons.Filled.Forum, color = C.side) { importMenu = false; addConvo = true }
                     BigButton("Another index.json", Icons.Filled.ListAlt, color = C.side) { importMenu = false; pickIndex() }
@@ -329,7 +369,7 @@ private fun RowScope.BottomItem(key: String, label: String, icon: ImageVector?, 
 }
 
 @Composable
-private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit) {
+private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit, browse: () -> Unit, pickWithApp: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(C.bg).verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -343,22 +383,39 @@ private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder:
         Spacer(Modifier.height(6.dp))
         Text("How do you want to add your Discord data?", color = C.muted, textAlign = TextAlign.Center)
         Spacer(Modifier.height(24.dp))
-        ChoiceCard(
-            "Drop everything", "Pick the whole data package. Names, friends and every chat are set up for you.",
-        ) {
-            BigButton("Data package ZIP", Icons.Filled.Description, onClick = pickFiles)
-            Spacer(Modifier.height(8.dp))
-            BigButton("Unzipped package folder", Icons.Filled.Folder, color = C.side, onClick = pickFolder)
+        ChoiceCard("Drop everything", "Give Disread the whole data package (ZIP or unzipped folder). Names, friends and every chat are set up for you.") {
+            DropEverything(browse, pickWithApp, pickFiles, pickFolder) {}
         }
         Spacer(Modifier.height(14.dp))
-        ChoiceCard(
-            "Select & drop", "Start with index.json for names, then add only the conversations you want.",
-        ) {
-            BigButton("Choose index.json", Icons.Filled.ListAlt, color = C.side, onClick = pickIndex)
+        ChoiceCard("Select & drop", "Start with index.json for names, then add only the conversations you want.") {
+            BigButton("Choose index.json", Icons.Filled.ListAlt, color = C.bg, onClick = pickIndex)
         }
         Spacer(Modifier.height(16.dp))
         TextButton({ Store.skipIndexStep() }) { Text("Skip for now", color = C.muted) }
         if (Store.profiles.size > 1) TextButton({ Store.showSwitcher = true }) { Text("Switch profile", color = C.muted) }
+    }
+}
+
+/** The ways to hand over a whole package. */
+@Composable
+private fun DropEverything(browse: () -> Unit, pickWithApp: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit, done: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BigButton("Browse phone storage (recommended)", Icons.Filled.FolderOpen) { done(); browse() }
+        BigButton("Open with a file app", Icons.Filled.Apps, color = C.selected) { done(); pickWithApp() }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) { BigButton("Android: ZIP", Icons.Filled.Description, color = C.selected) { done(); pickFiles() } }
+            Box(Modifier.weight(1f)) { BigButton("Android: folder", Icons.Filled.Folder, color = C.selected) { done(); pickFolder() } }
+        }
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { Store.freshImport = !Store.freshImport }.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(Store.freshImport, { Store.freshImport = it }, colors = CheckboxDefaults.colors(checkedColor = C.blurple))
+            Column {
+                Text("Replace everything in this profile", color = C.text, fontSize = 14.sp)
+                Text("Rebuilds the profile from the package", color = C.muted, fontSize = 12.sp)
+            }
+        }
     }
 }
 
@@ -1113,6 +1170,104 @@ private fun ImageViewer(uri: Uri, onDismiss: () -> Unit) {
         }
     }
 }
+
+/** Built-in browser over phone storage, so a ZIP is picked (not opened) and folders of any depth work. */
+@Composable
+private fun FileBrowser(onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val root = remember { android.os.Environment.getExternalStorageDirectory() }
+    var dir by remember { mutableStateOf(java.io.File(root, "Download").takeIf { it.isDirectory } ?: root) }
+    var granted by remember { mutableStateOf(hasStorage(ctx)) }
+    val askOld = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted = it }
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) granted = hasStorage(ctx) }
+        owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    var confirm by remember { mutableStateOf<java.io.File?>(null) }
+    androidx.activity.compose.BackHandler { if (dir != root && dir.parentFile != null) dir = dir.parentFile!! else onClose() }
+
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        TopBar("Choose your package", onBack = onClose, subtitle = dir.path.removePrefix(root.path).ifEmpty { "/" }.let { "Storage$it" }, navIcon = Icons.Filled.Close)
+        if (!granted) {
+            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Filled.FolderOpen, null, tint = C.muted, modifier = Modifier.size(56.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("Allow file access", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Disread needs permission to read your storage to open the data package. It has no internet access, so nothing leaves your phone.",
+                    color = C.muted, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 12.dp),
+                )
+                BigButton("Allow", Icons.Filled.Check) {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        val i = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                        try { ctx.startActivity(i) } catch (e: Exception) { ctx.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                    } else askOld.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+            }
+            return@Column
+        }
+        val entries = remember(dir) {
+            (dir.listFiles()?.toList().orEmpty()).filter { !it.name.startsWith(".") }
+                .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (dir != root) Box(Modifier.weight(1f)) {
+                BigButton("Up", Icons.Filled.ArrowUpward, color = C.side) { dir.parentFile?.let { dir = it } }
+            }
+            Box(Modifier.weight(2f)) { BigButton("Use this folder", Icons.Filled.Check) { confirm = dir } }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(entries, key = { it.path }) { f ->
+                val isZip = f.isFile && f.name.endsWith(".zip", true)
+                val isData = f.isFile && (f.name.endsWith(".json", true) || f.name.endsWith(".csv", true))
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        when { f.isDirectory -> dir = f; isZip || isData -> confirm = f }
+                    }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        when { f.isDirectory -> Icons.Filled.Folder; isZip -> Icons.Filled.FolderZip; isData -> Icons.Filled.Description; else -> Icons.Filled.InsertDriveFile },
+                        null, tint = if (f.isDirectory || isZip || isData) C.blurple else C.muted,
+                    )
+                    Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                        Text(f.name, color = if (f.isDirectory || isZip || isData) C.white else C.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (f.isFile) Text(android.text.format.Formatter.formatShortFileSize(ctx, f.length()), color = C.muted, fontSize = 12.sp)
+                    }
+                    if (isZip) Text("IMPORT", color = C.blurple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+    confirm?.let { f ->
+        AlertDialog(
+            onDismissRequest = { confirm = null }, containerColor = C.bg,
+            title = { Text("Import ${f.name}?", color = C.white) },
+            text = {
+                Column {
+                    Text(
+                        if (f.isDirectory) "Disread looks through this folder and every folder inside it." else "Disread reads everything in this file.",
+                        color = C.text,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                        Checkbox(Store.freshImport, { Store.freshImport = it }, colors = CheckboxDefaults.colors(checkedColor = C.blurple))
+                        Text("Replace everything in this profile", color = C.text, fontSize = 14.sp)
+                    }
+                }
+            },
+            confirmButton = { TextButton({ confirm = null; onClose(); Store.importPath(f) }) { Text("Import") } },
+            dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+private fun hasStorage(ctx: Context): Boolean =
+    if (android.os.Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
+    else androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
 
 /** Discord-style account switcher, one entry per profile (separate data and settings). */
 @Composable
