@@ -233,7 +233,10 @@ fun App() {
         ) {
 
         // Layer 1: sidebar (servers, DMs, Media, You) with the bottom bar.
-        if (chat == null || f > 0.001f) Column(Modifier.fillMaxSize()) {
+        // Like Discord, the menu ends where the peeking chat begins, so nothing is hidden under it.
+        if (chat == null || f > 0.001f) Column(
+            Modifier.fillMaxHeight().then(if (chat != null) Modifier.width(maxWidth - peekDp) else Modifier.fillMaxWidth())
+        ) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 androidx.compose.animation.Crossfade(targetState = tab, animationSpec = androidx.compose.animation.core.tween(180), label = "tab") { t ->
                     when (t) {
