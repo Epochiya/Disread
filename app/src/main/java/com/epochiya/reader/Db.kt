@@ -8,7 +8,12 @@ import android.database.sqlite.SQLiteOpenHelper
 data class Channel(
     val id: String, val name: String, val kind: String, val guild: String?,
     val count: Int, val first: Long, val last: Long,
+    val userId: String? = null, val username: String? = null,
 )
+
+data class User(val id: String, val username: String?, val global: String?, val nick: String?)
+
+data class AttItem(val msg: Msg, val url: String, val channel: String)
 
 data class IndexFile(val id: Long, val label: String, val count: Int)
 
@@ -17,10 +22,12 @@ data class Msg(val id: Long, val ts: Long, val content: String, val attachments:
 data class Hit(val id: Long, val channel: String, val ts: Long, val content: String)
 
 /** Everything lives in one private SQLite file, with an FTS index for search. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE channels(id TEXT PRIMARY KEY, kind TEXT NOT NULL, guild TEXT, chname TEXT, custom TEXT, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE channels(id TEXT PRIMARY KEY, kind TEXT NOT NULL, guild TEXT, chname TEXT, custom TEXT, recipients TEXT, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT, global TEXT, nick TEXT)")
+        db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
         db.execSQL("CREATE TABLE indexes(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, count INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE names(id TEXT NOT NULL, label TEXT NOT NULL, src INTEGER NOT NULL, PRIMARY KEY(id, src))")
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, ts INTEGER NOT NULL, content TEXT NOT NULL, attachments TEXT NOT NULL)")
@@ -33,18 +40,32 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
-        listOf("channels", "messages", "fts", "indexes", "names").forEach { db.execSQL("DROP TABLE IF EXISTS $it") }
+        if (old == 2) {
+            // keep imported chats; add what's new
+            db.execSQL("ALTER TABLE channels ADD COLUMN recipients TEXT")
+            db.execSQL("CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT, global TEXT, nick TEXT)")
+            db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+            return
+        }
+        listOf("users", "meta", "channels", "messages", "fts", "indexes", "names").forEach { db.execSQL("DROP TABLE IF EXISTS $it") }
         onCreate(db)
     }
 
     fun channels(): List<Channel> {
         val out = ArrayList<Channel>()
         readableDatabase.rawQuery(
-            "SELECT c.id, c.kind, c.guild, c.chname, c.custom, c.count, c.first, c.last, n.label FROM channels c " +
-                "LEFT JOIN (SELECT id, MAX(label) AS label FROM names GROUP BY id) n ON n.id = c.id ORDER BY c.last DESC", null,
+            // prefer a real name over "Unknown Participant" when several indexes know the same id
+            "SELECT c.id, c.kind, c.guild, c.chname, c.custom, c.count, c.first, c.last, n.label, c.recipients FROM channels c " +
+                "LEFT JOIN (SELECT id, NULLIF(MAX(CASE WHEN label LIKE '%Unknown Participant%' OR label = 'None' THEN '' ELSE label END), '') AS label " +
+                "FROM names GROUP BY id) n ON n.id = c.id ORDER BY c.last DESC", null,
         ).use { c ->
             fun s(i: Int) = if (c.isNull(i)) null else c.getString(i)
-            while (c.moveToNext()) out += resolve(c.getString(0), c.getString(1), s(2), s(3), s(4), s(8), c.getInt(5), c.getLong(6), c.getLong(7))
+            val users = users()
+            val self = meta("self")
+            while (c.moveToNext()) {
+                val ch = resolve(c.getString(0), c.getString(1), s(2), s(3), s(4), s(8), c.getInt(5), c.getLong(6), c.getLong(7))
+                out += withUser(ch, s(9), s(4), users, self)
+            }
         }
         return out
     }
@@ -65,6 +86,56 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
         } ?: (if (kind == "dm") "Unknown user" else "Unknown channel") + " · " + id.takeLast(4)
         val guild = if (kind == "guild") guild0 ?: label?.substringAfter(" in ", "")?.ifBlank { null } ?: "Unknown server" else null
         return Channel(id, name, kind, guild, n, a, b)
+    }
+
+    private fun withUser(ch: Channel, recipients: String?, custom: String?, users: Map<String, User>, self: String?): Channel {
+        if (ch.kind != "dm" || recipients.isNullOrBlank()) return ch
+        val ids = recipients.split(',').filter { it.isNotBlank() && it != self }
+        val other = ids.firstOrNull { it in users } ?: ids.firstOrNull() ?: return ch
+        val u = users[other]
+        val fromIndex = ch.name.takeUnless { it.startsWith("Unknown user") }
+        val display = custom ?: u?.nick ?: u?.global ?: fromIndex ?: u?.username ?: ch.name
+        val username = u?.username ?: fromIndex
+        return ch.copy(name = display, userId = other, username = username?.takeIf { it != display })
+    }
+
+    fun users(): Map<String, User> {
+        val out = HashMap<String, User>()
+        readableDatabase.rawQuery("SELECT id, username, global, nick FROM users", null).use { c ->
+            fun s(i: Int) = if (c.isNull(i)) null else c.getString(i)
+            while (c.moveToNext()) out[c.getString(0)] = User(c.getString(0), s(1), s(2), s(3))
+        }
+        return out
+    }
+
+    fun addUsers(list: List<User>, self: String?) {
+        val w = writableDatabase
+        w.beginTransaction()
+        try {
+            for (u in list) w.insertWithOnConflict("users", null, ContentValues().apply {
+                put("id", u.id); put("username", u.username); put("global", u.global); put("nick", u.nick)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            if (self != null) w.insertWithOnConflict("meta", null, ContentValues().apply { put("k", "self"); put("v", self) }, SQLiteDatabase.CONFLICT_REPLACE)
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+    }
+
+    fun meta(k: String): String? =
+        readableDatabase.rawQuery("SELECT v FROM meta WHERE k=?", arrayOf(k)).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    /** Every attachment in every chat, newest first. */
+    fun allAttachments(): List<AttItem> {
+        val out = ArrayList<AttItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, channel, ts, content, attachments FROM messages WHERE attachments != '' ORDER BY ts DESC, id DESC", null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val urls = c.getString(4).split('\n')
+                val m = Msg(c.getLong(0), c.getLong(2), c.getString(3), urls)
+                for (u in urls) out += AttItem(m, u, c.getString(1))
+            }
+        }
+        return out
     }
 
     fun indexes(): List<IndexFile> {
@@ -132,7 +203,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
         writableDatabase.execSQL("DELETE FROM channels WHERE id=?", arrayOf(id))
     }
 
-    fun finishChannel(id: String, kind: String, guild: String?, chname: String?) {
+    fun finishChannel(id: String, kind: String, guild: String?, chname: String?, recipients: String?) {
         val w = writableDatabase
         val custom = w.rawQuery("SELECT custom FROM channels WHERE id=?", arrayOf(id)).use { c ->
             if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
@@ -142,7 +213,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
             val n = c.getInt(0)
             if (n == 0) { w.delete("channels", "id=?", arrayOf(id)); return }
             val v = ContentValues().apply {
-                put("id", id); put("kind", kind); put("guild", guild); put("chname", chname); put("custom", custom)
+                put("id", id); put("kind", kind); put("guild", guild); put("chname", chname); put("custom", custom); put("recipients", recipients)
                 put("count", n); put("first", c.getLong(1)); put("last", c.getLong(2))
             }
             w.insertWithOnConflict("channels", null, v, SQLiteDatabase.CONFLICT_REPLACE)
@@ -157,6 +228,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
         val w = writableDatabase
         w.execSQL("DELETE FROM fts"); w.execSQL("DELETE FROM messages"); w.execSQL("DELETE FROM channels")
         w.execSQL("DELETE FROM names"); w.execSQL("DELETE FROM indexes")
+        w.execSQL("DELETE FROM users"); w.execSQL("DELETE FROM meta")
         w.execSQL("VACUUM")
     }
 

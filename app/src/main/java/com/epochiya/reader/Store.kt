@@ -62,6 +62,7 @@ object Store {
     suspend fun reload() {
         channels = withContext(Dispatchers.IO) { db.channels() }
         indexes = withContext(Dispatchers.IO) { db.indexes() }
+        friends = withContext(Dispatchers.IO) { db.users().size }
     }
 
     fun updateName(v: String) { name = v; prefs.edit().putString("name", v).apply() }
@@ -120,9 +121,9 @@ object Store {
 
     fun importIndex(uri: Uri) = scope.launch {
         try {
-            withContext(Dispatchers.IO) { Importer(app, db) {}.importIndex(uri) }
+            val isUser = withContext(Dispatchers.IO) { Importer(app, db) {}.importIndex(uri) }
             reload()
-            toast("Index added: ${"%,d".format(indexes.lastOrNull()?.count ?: 0)} names")
+            toast(if (isUser) "Loaded names for $friends friends" else "Index added: ${"%,d".format(indexes.lastOrNull()?.count ?: 0)} names")
         } catch (e: Exception) { toast("Couldn't read index: ${e.message ?: e.javaClass.simpleName}") }
     }
 
@@ -130,6 +131,7 @@ object Store {
 
     fun skipIndexStep() { skipIndex = true; prefs.edit().putBoolean("skipIndex", true).apply() }
 
+    var friends by mutableStateOf(0)
     var importReport by mutableStateOf<String?>(null)
 
     private fun runImport(block: (Importer) -> Pair<Int, Int>) = scope.launch {
@@ -145,7 +147,8 @@ object Store {
             reload()
             val i = imp!!
             val problems = if (i.failures > 0) "\n\n${i.failures} file(s) couldn't be read. First problem:\n${i.firstError}" else ""
-            if (chats == 0 || i.failures > 0) importReport =
+            if (chats == 0 && i.usersFound > 0 && i.failures == 0) toast("Loaded names for ${i.usersFound} friends")
+            else if (chats == 0 || i.failures > 0) importReport =
                 (if (chats == 0) "No messages were imported." else "Imported ${"%,d".format(msgs)} messages in $chats chats.") +
                 "\n\nLooked through ${i.foldersSeen} folder(s) and ${i.filesSeen} file(s). " +
                 "Reader looks for folders that contain messages.json (or messages.csv)." + problems

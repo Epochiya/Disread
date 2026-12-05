@@ -21,7 +21,7 @@ import java.util.zip.ZipInputStream
  */
 class Importer(private val ctx: Context, private val db: Db, private val progress: (String) -> Unit) {
 
-    private class Meta(val kind: String, val name: String?, val guild: String?)
+    private class Meta(val kind: String, val name: String?, val guild: String?, val recipients: String?)
 
     private val metas = HashMap<String, Meta>()
     private val touched = LinkedHashSet<String>()
@@ -31,6 +31,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     var foldersSeen = 0; private set
     var filesSeen = 0; private set
     var failures = 0; private set
+    var usersFound = 0; private set
     var firstError: String? = null; private set
 
     /** Returns (chats, messages) imported. */
@@ -42,6 +43,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
                 lower.endsWith(".zip") -> zip(u)
                 lower.startsWith("index") && lower.endsWith(".json") -> open(u) { readIndex(it, name) }
                 lower == "channel.json" -> {}
+                lower == "user.json" -> open(u) { readUser(it) }
                 else -> {
                     val id = "file-" + Integer.toHexString((name + size(u)).hashCode())
                     val base = name.substringBeforeLast('.')
@@ -65,7 +67,12 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         return finish()
     }
 
-    fun importIndex(u: Uri) { open(u) { readIndex(it, displayName(u) ?: "index.json") } }
+    /** index.json or Account/user.json, told apart by name. Returns true for user.json. */
+    fun importIndex(u: Uri): Boolean {
+        val n = displayName(u) ?: "index.json"
+        if (n.equals("user.json", true)) { open(u) { readUser(it) }; return true }
+        open(u) { readIndex(it, n) }; return false
+    }
 
     fun importTree(tree: Uri): Pair<Int, Int> {
         val rootId = DocumentsContract.getTreeDocumentId(tree)
@@ -101,6 +108,9 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         kids.firstOrNull { !it.dir && it.name.equals("index.json", true) }?.let { d ->
             safe(d.name) { open(uri(d)) { readIndex(it, "index.json ($dirName)") } }
         }
+        kids.firstOrNull { !it.dir && it.name.equals("user.json", true) }?.let { d ->
+            safe(d.name) { open(uri(d)) { readUser(it) } }
+        }
         val msgFile = kids.firstOrNull { !it.dir && (it.name.equals("messages.json", true) || it.name.equals("messages.csv", true)) }
         if (msgFile != null) {
             val id = dirName.removePrefix("c")
@@ -130,6 +140,9 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
                 val e = z.nextEntry ?: break
                 if (e.isDirectory) continue
                 val segs = e.name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+                if (segs.size >= 2 && segs.last().equals("user.json", true) && segs[segs.size - 2].equals("account", true)) {
+                    safe(e.name) { readUser(keep) }; continue
+                }
                 val i = segs.indexOfLast { it.equals("messages", true) }
                 if (i < 0) continue
                 val rest = segs.drop(i + 1)
@@ -164,16 +177,70 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         db.addIndex(label, map)
     }
 
+    /** Account/user.json: your id plus your friends' usernames and display names. */
+    private fun readUser(input: InputStream) {
+        val r = json(input)
+        var self: String? = null
+        val users = ArrayList<User>()
+        fun readUserObj(): User? {
+            var id: String? = null; var un: String? = null; var gn: String? = null
+            r.beginObject()
+            while (r.hasNext()) when (r.nextName()) {
+                "id" -> id = r.str()
+                "username" -> un = r.str().ifEmpty { null }
+                "global_name" -> gn = r.str().ifEmpty { null }
+                else -> r.skipValue()
+            }
+            r.endObject()
+            return id?.let { User(it, un, gn, null) }
+        }
+        r.beginObject()
+        while (r.hasNext()) when (r.nextName()) {
+            "id" -> self = r.str()
+            "relationships" -> if (r.peek() == JsonToken.BEGIN_ARRAY) {
+                r.beginArray()
+                while (r.hasNext()) {
+                    var nick: String? = null; var u: User? = null
+                    r.beginObject()
+                    while (r.hasNext()) when (r.nextName()) {
+                        "nickname" -> nick = r.str().ifEmpty { null }
+                        "user" -> if (r.peek() == JsonToken.BEGIN_OBJECT) u = readUserObj() else r.skipValue()
+                        else -> r.skipValue()
+                    }
+                    r.endObject()
+                    u?.let { users += it.copy(nick = nick) }
+                }
+                r.endArray()
+            } else r.skipValue()
+            else -> r.skipValue()
+        }
+        r.endObject()
+        db.addUsers(users, self)
+        usersFound += users.size
+    }
+
     /** Returns the channel id from the file (or [dirId]). */
     private fun readChannel(input: InputStream, dirId: String?): String? {
         val r = json(input)
         var fileId: String? = null
         var type = ""; var name: String? = null; var guild: String? = null
+        val recips = ArrayList<String>()
         r.beginObject()
         while (r.hasNext()) {
             when (r.nextName()) {
                 "id" -> fileId = r.str().ifEmpty { null }
                 "type" -> type = r.str()
+                "recipients" -> if (r.peek() == JsonToken.BEGIN_ARRAY) {
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        if (r.peek() == JsonToken.BEGIN_OBJECT) {
+                            r.beginObject()
+                            while (r.hasNext()) if (r.nextName() == "id") recips += r.str() else r.skipValue()
+                            r.endObject()
+                        } else recips += r.str()
+                    }
+                    r.endArray()
+                } else r.skipValue()
                 "name" -> name = r.str().ifEmpty { null }
                 "guild" -> if (r.peek() == JsonToken.BEGIN_OBJECT) {
                     r.beginObject()
@@ -191,7 +258,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             else -> "unknown"
         }
         val id = dirId ?: fileId ?: return null
-        metas[id] = Meta(kind, name, guild)
+        metas[id] = Meta(kind, name, guild, recips.filter { it.isNotBlank() }.joinToString(",").ifEmpty { null })
         return id
     }
 
@@ -255,7 +322,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         progress("Organizing chats…")
         for (id in touched) {
             val m = metas[id]
-            db.finishChannel(id, m?.kind ?: "unknown", m?.guild, m?.name ?: fileNames[id])
+            db.finishChannel(id, m?.kind ?: "unknown", m?.guild, m?.name ?: fileNames[id], m?.recipients)
         }
         return touched.size to total
     }

@@ -126,13 +126,17 @@ fun App() {
                 onBack = { screen = if (searchFromChat && chat != null) "chat" else "home" },
                 onOpen = { ch, id -> chat = ch; jump = id; screen = "chat" },
             )
+            "media" -> MediaScreen(
+                onBack = { screen = "home" },
+                onOpen = { ch, id -> chat = ch; jump = id; screen = "chat" },
+            )
             "settings" -> SettingsScreen(onBack = { screen = "home" }, onImport = { importMenu = true }, pickIndex = pickIndex)
             else -> Home(
                 onOpen = { chat = it; jump = null; screen = "chat" },
                 onSearch = { searchFromChat = false; screen = "search" },
                 onSettings = { screen = "settings" },
                 onImport = { importMenu = true },
-                onAddConvo = { addConvo = true }, pickFiles = pickFiles, pickFolder = pickFolder,
+                onAddConvo = { addConvo = true }, onMedia = { screen = "media" }, pickFiles = pickFiles, pickFolder = pickFolder,
             )
         }
         Store.importStatus?.let { ImportOverlay(it) }
@@ -312,16 +316,16 @@ private fun BigButton(label: String, icon: ImageVector, color: Color = C.blurple
 }
 
 @Composable
-private fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit = {}) {
+private fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
     Column(Modifier.background(C.bg)) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = C.muted) }
             else Spacer(Modifier.width(12.dp))
             if (prefix != null) Text(prefix, color = C.muted, fontSize = 22.sp, modifier = Modifier.padding(end = 6.dp))
-            Text(
-                title, color = C.white, fontWeight = FontWeight.Bold, fontSize = 17.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(title, color = C.white, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) Text(subtitle, color = C.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             actions()
         }
         HorizontalDivider(color = C.rail, thickness = 1.dp)
@@ -333,7 +337,7 @@ private fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?,
 @Composable
 private fun Home(
     onOpen: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onImport: () -> Unit,
-    onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit,
+    onAddConvo: () -> Unit, onMedia: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit,
 ) {
     val chans = Store.channels
     if (Store.loaded && chans.isEmpty()) { EmptyState(onAddConvo, pickFiles, pickFolder, onSettings); return }
@@ -342,7 +346,7 @@ private fun Home(
     val guilds = remember(chans) { chans.filter { it.kind == "guild" }.groupBy { it.guild ?: "Unknown server" } }
     val names = remember(guilds) { guilds.keys.sortedBy { it.lowercase() } }
     if (guild != null && guild !in guilds) guild = null
-    var editing by remember { mutableStateOf<Channel?>(null) }
+    val ctx = LocalContext.current
 
     Row(Modifier.fillMaxSize()) {
         // server rail
@@ -369,6 +373,7 @@ private fun Home(
                     guild ?: "Direct Messages", color = C.white, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
+                IconButton(onMedia) { Icon(Icons.Filled.PhotoLibrary, "All attachments", tint = C.muted) }
                 IconButton(onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = C.muted) }
             }
             Row(
@@ -394,13 +399,22 @@ private fun Home(
                     )
                 }
                 items(list, key = { it.id }) { c ->
-                    ChannelRow(c, onClick = { onOpen(c.id) }, onLong = { editing = c })
+                    ChannelRow(c, onClick = { onOpen(c.id) }, onLong = { copyId(ctx, c) })
                 }
             }
         }
     }
+}
 
-    editing?.let { c -> EditChannelDialog(c) { editing = null } }
+private fun copyId(ctx: Context, c: Channel) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    if (c.userId != null) {
+        cm.setPrimaryClip(ClipData.newPlainText("Discord user ID", c.userId))
+        Toast.makeText(ctx, "Copied ${c.name}'s user ID", Toast.LENGTH_SHORT).show()
+    } else {
+        cm.setPrimaryClip(ClipData.newPlainText("Discord channel ID", c.id))
+        Toast.makeText(ctx, "User ID unknown (import channel.json). Copied channel ID", Toast.LENGTH_LONG).show()
+    }
 }
 
 private fun initials(s: String): String {
@@ -439,6 +453,7 @@ private fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
         }
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Text(c.name, color = C.white, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (c.username != null) Text("@${c.username}", color = C.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "${"%,d".format(c.count)} messages · ${Fmt.range(c)}",
                 color = C.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -521,12 +536,13 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
     var hits by remember { mutableStateOf<List<Long>>(emptyList()) }
     var pos by remember { mutableStateOf(0) }
     var anyWord by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
     val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
     var tab by rememberSaveable(id) { mutableStateOf(0) }  // 0 messages, 1 attachments, 2 spoilers
-    val atts = remember(msgs) { msgs.orEmpty().flatMap { m -> m.attachments.map { m to it } } }
-    val spoilers = remember(atts) {
-        atts.filter { (m, url) -> Fmt.fileName(url).contains("spoiler", true) || m.content.contains("spoiler", true) }
-    }
+    val atts = remember(msgs) { msgs.orEmpty().flatMap { m -> m.attachments.map { AttItem(m, it, id) } } }
+    val spoilers = remember(atts) { atts.filter { isSpoiler(it) } }
     fun jumpToMsg(mid: Long) { tab = 0; indexOf[mid]?.let { pendingIndex = it; highlight = mid } }
     fun goTo(p: Int) {
         val id = hits.getOrNull(p) ?: return
@@ -560,10 +576,23 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             onNewer = { if (pos > 0) goTo(pos - 1) },
             onClose = { finding = false; fq = "" },
             anyWord = anyWord, onAnyWord = { anyWord = it },
-        ) else TopBar(ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack) {
+        ) else TopBar(ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack, subtitle = ch?.username?.let { "@$it" }) {
             IconButton({ finding = true; tab = 0 }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
             IconButton(onSearch) { Icon(Icons.Filled.ManageSearch, "Search results list", tint = C.muted) }
             IconButton({ showDate = true }) { Icon(Icons.Filled.CalendarMonth, "Jump to date", tint = C.muted) }
+            Box {
+                IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More", tint = C.muted) }
+                DropdownMenu(menu, { menu = false }, containerColor = C.rail) {
+                    if (ch != null && ch.kind != "guild") DropdownMenuItem(
+                        text = { Text("Copy user ID") }, onClick = { menu = false; copyId(ctx, ch) },
+                        leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename or delete") }, onClick = { menu = false; editing = true },
+                        leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                    )
+                }
+            }
         }
         val l = msgs
         if (l != null && !finding) TabRow(
@@ -577,7 +606,7 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
         if (l != null && tab != 0 && !finding) AttachmentList(
             if (tab == 1) atts else spoilers,
             empty = if (tab == 1) "No attachments in this chat" else "No spoiler attachments in this chat",
-            onJump = { jumpToMsg(it) },
+            onJump = { jumpToMsg(it.msg.id) },
         ) else when {
             l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
             l.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No messages", color = C.muted) }
@@ -600,6 +629,7 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
         }
     }
 
+    if (editing && ch != null) EditChannelDialog(ch) { editing = false; if (Store.channels.none { it.id == id }) onBack() }
     if (showDate) {
         val l = msgs.orEmpty()
         val initial = l.firstOrNull()?.ts?.let { Fmt.day(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
@@ -638,30 +668,69 @@ private fun markMatches(text: androidx.compose.ui.text.AnnotatedString, find: St
     return b.toAnnotatedString()
 }
 
+fun isSpoiler(a: AttItem) = Fmt.fileName(a.url).contains("spoiler", true) || a.msg.content.contains("spoiler", true)
+
 @Composable
-private fun AttachmentList(items: List<Pair<Msg, String>>, empty: String, onJump: (Long) -> Unit) {
+private fun AttachmentList(items: List<AttItem>, empty: String, showChat: Boolean = false, onJump: (AttItem) -> Unit) {
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(empty, color = C.muted) }
         return
     }
+    val names = remember(Store.channels) { Store.channels.associateBy { it.id } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-        items(items.size, key = { i -> "${items[i].first.id}:${items[i].second}:$i" }) { i ->
-            val (m, url) = items[i]
+        items(items.size, key = { i -> "${items[i].msg.id}:$i" }) { i ->
+            val it = items[i]
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(Fmt.stamp(m.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
-                AttachmentView(url)
-                if (m.content.isNotBlank()) Text(
-                    Markdown.render(m.content, true, Store.use24h), color = C.text, fontSize = 14.sp,
+                Row {
+                    if (showChat) {
+                        val c = names[it.channel]
+                        Text(
+                            (if (c?.kind == "guild") "#" else "@") + (c?.name ?: "?"), color = C.white, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+                        )
+                    }
+                    Text(Fmt.stamp(it.msg.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
+                }
+                AttachmentView(it.url)
+                if (it.msg.content.isNotBlank()) Text(
+                    Markdown.render(it.msg.content, true, Store.use24h), color = C.text, fontSize = 14.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                TextButton({ onJump(m.id) }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                TextButton({ onJump(it) }, contentPadding = PaddingValues(horizontal = 0.dp)) {
                     Icon(Icons.Filled.ChatBubbleOutline, null, tint = C.link, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Jump to message", color = C.link)
+                    Text(if (showChat) "Go to message in chat" else "Jump to message", color = C.link)
                 }
             }
             HorizontalDivider(color = C.divider.copy(alpha = 0.4f))
         }
+    }
+}
+
+@Composable
+private fun MediaScreen(onBack: () -> Unit, onOpen: (String, Long) -> Unit) {
+    var tab by rememberSaveable { mutableStateOf(0) }
+    var all by remember { mutableStateOf<List<AttItem>?>(null) }
+    LaunchedEffect(Store.channels) { all = withContext(Dispatchers.IO) { Store.db.allAttachments() } }
+    val spoilers = remember(all) { all.orEmpty().filter { isSpoiler(it) } }
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        TopBar("All attachments", onBack = onBack, subtitle = "Every chat")
+        val l = all
+        if (l == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
+            return@Column
+        }
+        TabRow(selectedTabIndex = tab, containerColor = C.bg, contentColor = C.white, divider = { HorizontalDivider(color = C.rail) }) {
+            Tab(tab == 0, { tab = 0 }, text = { Text("Attachments ${l.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+            Tab(tab == 1, { tab = 1 }, text = { Text("Spoilers ${spoilers.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+        }
+        AttachmentList(
+            if (tab == 0) l else spoilers,
+            empty = if (tab == 0) "No attachments yet" else "No spoiler attachments",
+            showChat = true,
+            onJump = { onOpen(it.channel, it.msg.id) },
+        )
     }
 }
 
@@ -962,6 +1031,12 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit, pickIndex: 
                 }
             }
             TextButton(pickIndex) { Text("Add index.json") }
+            Text(
+                "For display names and @usernames, also add Account/user.json from the package. " +
+                    "Names for ${Store.friends} friends loaded. Re-add a conversation (with its channel.json) to link it to a user ID.",
+                color = C.muted, fontSize = 13.sp,
+            )
+            TextButton(pickIndex) { Text("Add user.json") }
 
             Section("APPEARANCE")
             SwitchRow("24-hour time", Store.use24h) { Store.update24h(it) }
