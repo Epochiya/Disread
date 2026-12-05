@@ -1210,10 +1210,54 @@ private fun FileBrowser(onClose: () -> Unit) {
             }
             return@Column
         }
-        val entries = remember(dir) {
+        val listed = remember(dir) {
             (dir.listFiles()?.toList().orEmpty()).filter { !it.name.startsWith(".") }
                 .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
         }
+        // Search this folder and everything inside it.
+        var fq by remember { mutableStateOf("") }
+        var found by remember { mutableStateOf<List<java.io.File>?>(null) }
+        LaunchedEffect(fq, dir) {
+            val q = fq.trim().lowercase()
+            if (q.isEmpty()) { found = null; return@LaunchedEffect }
+            delay(250)
+            found = withContext(Dispatchers.IO) {
+                val out = ArrayList<java.io.File>()
+                fun go(d: java.io.File, depth: Int) {
+                    if (depth > 6 || out.size >= 300) return
+                    val kids = d.listFiles() ?: return
+                    for (k in kids) {
+                        if (k.name.startsWith(".")) continue
+                        if (k.name.lowercase().contains(q)) out += k
+                        if (k.isDirectory && k.name != "Android") go(k, depth + 1)
+                    }
+                }
+                go(dir, 0)
+                out.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+            }
+        }
+        val entries = found ?: listed
+        Row(
+            Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp))
+                .background(C.rail).padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Search, null, tint = C.muted, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (fq.isEmpty()) Text("Search files and folders", color = C.muted, fontSize = 15.sp)
+                androidx.compose.foundation.text.BasicTextField(
+                    fq, { fq = it }, singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = C.white, fontSize = 15.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(C.blurple), modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (fq.isNotEmpty()) IconButton({ fq = "" }, Modifier.size(32.dp)) { Icon(Icons.Filled.Close, "Clear", tint = C.muted, modifier = Modifier.size(18.dp)) }
+        }
+        if (found != null) Text(
+            "${found!!.size}${if (found!!.size >= 300) "+" else ""} matches in this folder and below",
+            color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp),
+        )
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (dir != root) Box(Modifier.weight(1f)) {
                 BigButton("Up", Icons.Filled.ArrowUpward, color = C.side) { dir.parentFile?.let { dir = it } }
@@ -1226,7 +1270,7 @@ private fun FileBrowser(onClose: () -> Unit) {
                 val isData = f.isFile && (f.name.endsWith(".json", true) || f.name.endsWith(".csv", true))
                 Row(
                     Modifier.fillMaxWidth().clickable {
-                        when { f.isDirectory -> dir = f; isZip || isData -> confirm = f }
+                        when { f.isDirectory -> { dir = f; fq = "" }; isZip || isData -> confirm = f }
                     }.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1236,7 +1280,11 @@ private fun FileBrowser(onClose: () -> Unit) {
                     )
                     Column(Modifier.padding(start = 16.dp).weight(1f)) {
                         Text(f.name, color = if (f.isDirectory || isZip || isData) C.white else C.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (f.isFile) Text(android.text.format.Formatter.formatShortFileSize(ctx, f.length()), color = C.muted, fontSize = 12.sp)
+                        val where = if (found != null) f.parentFile?.path?.removePrefix(root.path)?.ifEmpty { "/" } else null
+                        val size = if (f.isFile) android.text.format.Formatter.formatShortFileSize(ctx, f.length()) else null
+                        listOfNotNull(size, where).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+                            Text(it, color = C.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     if (isZip) Text("IMPORT", color = C.blurple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
