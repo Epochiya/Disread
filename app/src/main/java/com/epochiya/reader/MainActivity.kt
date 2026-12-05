@@ -31,6 +31,8 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(applicationContext)
+        // Ignore taps while another app draws over Disread (tapjacking).
+        window.decorView.filterTouchesWhenObscured = true
         setContent {
             Store.systemDark = isSystemInDarkTheme()
             val p = Store.active

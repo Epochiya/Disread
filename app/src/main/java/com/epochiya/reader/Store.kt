@@ -93,20 +93,52 @@ object Store {
     var pinLength = 4; private set
     private var leftAt = 0L
 
-    private fun hash(pin: String, salt: String): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray())
+    /** PBKDF2 with a random salt: a stolen settings file can't be brute-forced quickly. */
+    private fun hash(pin: String, salt: String): String {
+        val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt.toByteArray(), 120_000, 256)
+        return javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1").generateSecret(spec).encoded
             .joinToString("") { "%02x".format(it) }
+    }
+    private fun legacyHash(pin: String, salt: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray()).joinToString("") { "%02x".format(it) }
+
+    // Wrong-PIN throttling: after 5 misses, wait 30s, doubling each time (max 15 min). Survives restarts.
+    var lockoutUntil by mutableStateOf(0L); private set
 
     fun setPin(pin: String, mode: String) {
         val salt = java.util.UUID.randomUUID().toString()
         global.edit().putString("pinSalt", salt).putString("pinHash", hash(pin, salt)).putInt("pinLen", pin.length)
-            .putString("lock", mode).apply()
+            .putString("pinAlgo", "pbkdf2").putInt("pinFails", 0).putLong("lockoutUntil", 0).putString("lock", mode).apply()
+        lockoutUntil = 0
         pinLength = pin.length; lockMode = mode
     }
     fun changeLockMode(mode: String) { lockMode = mode; global.edit().putString("lock", mode).apply() }
     fun hasPin() = global.contains("pinHash")
-    fun checkPin(pin: String) = hash(pin, global.getString("pinSalt", "") ?: "") == global.getString("pinHash", null)
-    fun disableLock() { global.edit().remove("pinHash").remove("pinSalt").putString("lock", "off").apply(); lockMode = "off"; locked = false }
+    fun checkPin(pin: String): Boolean {
+        if (System.currentTimeMillis() < lockoutUntil) return false
+        val salt = global.getString("pinSalt", "") ?: ""
+        val stored = global.getString("pinHash", null) ?: return false
+        val legacy = global.getString("pinAlgo", null) == null
+        val ok = java.security.MessageDigest.isEqual(
+            (if (legacy) legacyHash(pin, salt) else hash(pin, salt)).toByteArray(), stored.toByteArray()
+        )
+        if (ok) {
+            if (legacy) setPin(pin, lockMode)   // upgrade old PINs to PBKDF2
+            global.edit().putInt("pinFails", 0).putLong("lockoutUntil", 0).apply(); lockoutUntil = 0
+        } else {
+            val fails = global.getInt("pinFails", 0) + 1
+            if (fails >= 5) {
+                val wait = (30_000L shl (fails - 5).coerceAtMost(5)).coerceAtMost(15 * 60_000L)
+                lockoutUntil = System.currentTimeMillis() + wait
+            }
+            global.edit().putInt("pinFails", fails).putLong("lockoutUntil", lockoutUntil).apply()
+        }
+        return ok
+    }
+    fun disableLock() {
+        global.edit().remove("pinHash").remove("pinSalt").remove("pinAlgo").remove("pinFails").remove("lockoutUntil").putString("lock", "off").apply()
+        lockMode = "off"; locked = false; lockoutUntil = 0
+    }
     fun changeLockAfter(ms: Long) { lockAfter = ms; global.edit().putLong("lockAfter", ms).apply() }
     fun onLeave() { leftAt = System.currentTimeMillis() }
     fun onReturn() {
@@ -129,6 +161,7 @@ object Store {
         contrast = global.getFloat("contrast", 1f)
         saturation = global.getFloat("saturation", 1f)
         lockMode = global.getString("lock", "off") ?: "off"
+        lockoutUntil = global.getLong("lockoutUntil", 0L)
         lockAfter = global.getLong("lockAfter", 0L)
         pinLength = global.getInt("pinLen", 4)
         locked = lockMode != "off"

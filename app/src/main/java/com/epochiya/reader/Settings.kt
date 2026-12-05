@@ -464,12 +464,19 @@ fun LockScreen(onBio: () -> Unit) {
     var error by remember { mutableStateOf(false) }
     val bio = Store.lockMode == "bio"
     LaunchedEffect(Unit) { if (bio) onBio() }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Store.lockoutUntil) { while (System.currentTimeMillis() < Store.lockoutUntil) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(500) }; now = System.currentTimeMillis() }
+    val waitSec = ((Store.lockoutUntil - now) / 1000).coerceAtLeast(0)
     Column(Modifier.fillMaxSize().background(C.bg).systemBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Avatar(Store.name, 72.dp, Store.avatar)
         Spacer(Modifier.height(16.dp))
         Text("Disread is locked", color = C.white, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text(if (error) "Wrong PIN" else "Enter your PIN", color = if (error) C.red else C.muted, modifier = Modifier.padding(top = 6.dp, bottom = 32.dp))
+        Text(
+            when { waitSec > 0 -> "Too many tries. Wait ${waitSec}s"; error -> "Wrong PIN"; else -> "Enter your PIN" },
+            color = if (error || waitSec > 0) C.red else C.muted, modifier = Modifier.padding(top = 6.dp, bottom = 32.dp),
+        )
         PinPad(pin.length, Store.pinLength, error, onDigit = { d ->
+            if (waitSec > 0) return@PinPad
             if (error) { error = false; pin = "" }
             if (pin.length < Store.pinLength) pin += d
             if (pin.length == Store.pinLength) { if (Store.checkPin(pin)) Store.locked = false else error = true }

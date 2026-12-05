@@ -44,6 +44,11 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
         }
     }
 
+    /** Deleted messages are overwritten on disk, not just unlinked. */
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.rawQuery("PRAGMA secure_delete = ON", null).use { it.moveToFirst() }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old == 2) {
             // keep imported chats; add what's new

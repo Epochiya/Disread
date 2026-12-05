@@ -687,7 +687,7 @@ private fun Home(
 private fun copyId(ctx: Context, c: Channel) {
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     if (c.userId != null) {
-        cm.setPrimaryClip(ClipData.newPlainText("Discord user ID", c.userId))
+        cm.setPrimaryClip(sensitiveClip("Discord user ID", c.userId))
         Toast.makeText(ctx, "Copied ${c.name}'s user ID", Toast.LENGTH_SHORT).show()
     } else {
         Toast.makeText(ctx, "No user ID for this chat yet. Import its channel.json (Add conversation, or the Messages folder)", Toast.LENGTH_LONG).show()
@@ -1429,7 +1429,7 @@ private fun MessageSheet(m: Msg, onDone: () -> Unit) {
     val ctx = LocalContext.current
     fun clip(label: String, v: String) {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(label, v))
+        cm.setPrimaryClip(sensitiveClip(label, v))
         Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
         onDone()
     }
@@ -1574,7 +1574,7 @@ private fun LocalImage(uri: Uri) {
 
 private fun copy(ctx: Context, url: String) {
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("Attachment link", url))
+    cm.setPrimaryClip(sensitiveClip("Attachment link", url))
     Toast.makeText(ctx, "Link copied", Toast.LENGTH_SHORT).show()
 }
 
@@ -1841,3 +1841,11 @@ private fun SuggestRow(key: String, hint: String, onClick: () -> Unit) {
 
 // ---------------------------------------------------------------- settings
 
+
+/** Clipboard entries marked sensitive, so Android doesn't show them in its clipboard preview. */
+internal fun sensitiveClip(label: String, text: String): ClipData =
+    ClipData.newPlainText(label, text).apply {
+        description.extras = android.os.PersistableBundle().apply {
+            putBoolean(if (android.os.Build.VERSION.SDK_INT >= 33) android.content.ClipDescription.EXTRA_IS_SENSITIVE else "android.content.extra.IS_SENSITIVE", true)
+        }
+    }
