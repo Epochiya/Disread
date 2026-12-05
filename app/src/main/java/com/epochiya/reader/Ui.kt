@@ -120,6 +120,8 @@ fun App() {
     var chat by rememberSaveable { mutableStateOf(Store.lastChat) }
     var jump by rememberSaveable { mutableStateOf<Long?>(null) }
     var searchFromChat by rememberSaveable { mutableStateOf(false) }
+    var chatFrom by rememberSaveable { mutableStateOf<String?>(null) }   // "search" when opened from results
+    val search = rememberSaveable(saver = SearchState.Saver) { SearchState() }
     var importMenu by remember { mutableStateOf(false) }
     var addConvo by remember { mutableStateOf(false) }
     val indexPicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -133,7 +135,10 @@ fun App() {
     val pickFolder = { folder.launch(null) }
 
     fun openChat(id: String, at: Long?) { chat = id; jump = at; screen = "chat"; Store.rememberChat(id) }
-    fun closeChat() { screen = tab; Store.rememberChat(null) }
+    fun closeChat() {
+        if (chatFrom == "search") { chatFrom = null; screen = "search" } else screen = tab
+        Store.rememberChat(null)
+    }
     fun goTab(t: String) { tab = t; screen = t }
 
     androidx.activity.compose.BackHandler(enabled = screen != "home") {
@@ -171,19 +176,20 @@ fun App() {
                             id, jump,
                             onJumpHandled = { jump = null },
                             onBack = { closeChat() },
-                            onSearch = { searchFromChat = true; screen = "search" },
+                            onSearch = { searchFromChat = true; chatFrom = null; search.reset(); screen = "search" },
                         )
                     } ?: Box(Modifier.fillMaxSize().background(C.bg))
                     "search" -> SearchScreen(
                         scopeId = if (searchFromChat) chat else null,
                         onBack = { screen = if (searchFromChat && chat != null) "chat" else tab },
-                        onOpen = { ch, id -> openChat(ch, id) },
+                        onOpen = { ch, id -> openChat(ch, id); chatFrom = "search" },
+                        state = search,
                     )
                     "media" -> MediaScreen(onBack = { goTab("home") }, onOpen = { ch, id -> openChat(ch, id) })
                     "settings" -> SettingsScreen(onBack = { goTab("home") }, onImport = { importMenu = true }, pickIndex = pickIndex)
                     else -> Home(
-                        onOpen = { openChat(it, null) },
-                        onSearch = { searchFromChat = false; screen = "search" },
+                        onOpen = { openChat(it, null); chatFrom = null },
+                        onSearch = { searchFromChat = false; search.reset(); screen = "search" },
                         onSettings = { goTab("settings") },
                         onImport = { importMenu = true },
                         onAddConvo = { addConvo = true }, onMedia = { goTab("media") }, pickFiles = pickFiles, pickFolder = pickFolder,
@@ -739,23 +745,6 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
                     }
                     item { ChatIntro(ch) }
                 }
-                val away by remember { derivedStateOf { state.firstVisibleItemIndex > 6 } }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = away,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-                    enter = androidx.compose.animation.slideInVertically { it * 2 } + androidx.compose.animation.fadeIn(),
-                    exit = androidx.compose.animation.slideOutVertically { it * 2 } + androidx.compose.animation.fadeOut(),
-                ) {
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50)).background(C.blurple)
-                            .clickable { scope.launch { if (state.firstVisibleItemIndex > 60) state.scrollToItem(20); state.animateScrollToItem(0) } }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Jump to present", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Icon(Icons.Filled.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                }
             }
         }
         if (l != null && tab == 0 && !finding) Composer(ch)
@@ -1086,20 +1075,47 @@ private fun share(ctx: Context, url: String) {
 // ---------------------------------------------------------------- search
 
 @Composable
-private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, Long) -> Unit) {
-    var q by rememberSaveable { mutableStateOf("") }
-    var thisChat by rememberSaveable { mutableStateOf(scopeId != null) }
-    var anyWord by rememberSaveable { mutableStateOf(false) }
+class SearchState {
+    var q by mutableStateOf("")
+    var thisChat by mutableStateOf<Boolean?>(null)
+    var anyWord by mutableStateOf(false)
+    var index = 0
+    var offset = 0
+    fun reset() { q = ""; thisChat = null; anyWord = false; index = 0; offset = 0 }
+
+    companion object {
+        val Saver = androidx.compose.runtime.saveable.listSaver<SearchState, Any?>(
+            save = { listOf(it.q, it.thisChat, it.anyWord, it.index, it.offset) },
+            restore = { SearchState().apply { q = it[0] as String; thisChat = it[1] as Boolean?; anyWord = it[2] as Boolean; index = it[3] as Int; offset = it[4] as Int } },
+        )
+    }
+}
+
+@Composable
+private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, Long) -> Unit, state: SearchState) {
+    var q by remember { mutableStateOf(state.q) }
+    var thisChat by remember { mutableStateOf(state.thisChat ?: (scopeId != null)) }
+    var anyWord by remember { mutableStateOf(state.anyWord) }
+    LaunchedEffect(q, thisChat, anyWord) { state.q = q; state.thisChat = thisChat; state.anyWord = anyWord }
+    val list = rememberLazyListState()
+    val restoreAt = remember { state.index to state.offset }
+    var restored by remember { mutableStateOf(false) }
+    LaunchedEffect(list, restored) {
+        if (!restored) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
+            .collect { (i, o) -> state.index = i; state.offset = o }
+    }
     var results by remember { mutableStateOf<List<Hit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     val names = remember(Store.channels) { Store.channels.associateBy { it.id } }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) { if (q.isEmpty()) focus.requestFocus() }
     LaunchedEffect(q, thisChat, anyWord) {
-        if (q.isBlank()) { results = emptyList(); return@LaunchedEffect }
-        delay(250)
+        if (q.isBlank()) { results = emptyList(); restored = true; return@LaunchedEffect }
+        if (restored) delay(250)
         searching = true
         results = withContext(Dispatchers.IO) { Store.db.search(q, if (thisChat) scopeId else null, anyWord) }
+        if (!restored) { list.scrollToItem(restoreAt.first, restoreAt.second); restored = true }
         searching = false
     }
 
@@ -1129,7 +1145,7 @@ private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, 
             if (results.size >= 500) "500+ results" else "${results.size} results",
             color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             items(results, key = { it.id }) { h ->
                 val c = names[h.channel]
                 Column(
