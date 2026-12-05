@@ -507,6 +507,23 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
     var highlight by remember { mutableStateOf<Long?>(null) }
     var showDate by remember { mutableStateOf(false) }
     var pendingIndex by remember { mutableStateOf<Int?>(null) }
+    var finding by remember { mutableStateOf(false) }
+    var fq by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var pos by remember { mutableStateOf(0) }
+    val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
+    fun goTo(p: Int) {
+        val id = hits.getOrNull(p) ?: return
+        pos = p
+        indexOf[id]?.let { pendingIndex = it; highlight = id }
+    }
+    LaunchedEffect(fq, finding) {
+        if (!finding || fq.isBlank()) { hits = emptyList(); return@LaunchedEffect }
+        delay(250)
+        hits = withContext(Dispatchers.IO) { Store.db.search(fq, id).map { it.id } }
+        pos = 0
+        if (hits.isNotEmpty()) indexOf[hits[0]]?.let { pendingIndex = it; highlight = hits[0] }
+    }
 
     LaunchedEffect(msgs, jumpTo) {
         val l = msgs ?: return@LaunchedEffect
@@ -517,12 +534,18 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
         }
     }
     LaunchedEffect(pendingIndex) { pendingIndex?.let { state.scrollToItem(it); pendingIndex = null } }
-    LaunchedEffect(highlight) { if (highlight != null) { delay(2500); highlight = null } }
+    LaunchedEffect(highlight, finding) { if (highlight != null && !finding) { delay(2500); highlight = null } }
 
     Column(Modifier.fillMaxSize().background(C.bg)) {
         val isGuild = ch?.kind == "guild"
-        TopBar(ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack) {
-            IconButton(onSearch) { Icon(Icons.Filled.Search, "Search this chat", tint = C.muted) }
+        if (finding) FindBar(
+            fq, { fq = it }, if (fq.isBlank()) "" else if (hits.isEmpty()) "0" else "${pos + 1}/${hits.size}",
+            onOlder = { if (pos + 1 < hits.size) goTo(pos + 1) },
+            onNewer = { if (pos > 0) goTo(pos - 1) },
+            onClose = { finding = false; fq = "" },
+        ) else TopBar(ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack) {
+            IconButton({ finding = true }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
+            IconButton(onSearch) { Icon(Icons.Filled.ManageSearch, "Search results list", tint = C.muted) }
             IconButton({ showDate = true }) { Icon(Icons.Filled.CalendarMonth, "Jump to date", tint = C.muted) }
         }
         val l = msgs
@@ -540,7 +563,7 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
                     val start = newDay || m.ts - older!!.ts > 7 * 60_000
                     Column {
                         if (newDay) DateDivider(m.ts)
-                        MessageRow(m, start, highlight == m.id)
+                        MessageRow(m, start, highlight == m.id, if (finding) fq else "")
                     }
                 }
                 item { ChatIntro(ch) }
@@ -570,6 +593,42 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             },
             dismissButton = { TextButton({ showDate = false }) { Text("Cancel") } },
         ) { DatePicker(dp) }
+    }
+}
+
+private fun markMatches(text: androidx.compose.ui.text.AnnotatedString, find: String): androidx.compose.ui.text.AnnotatedString {
+    val words = find.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.isEmpty()) return text
+    val b = androidx.compose.ui.text.AnnotatedString.Builder(text)
+    val lower = text.text.lowercase()
+    val mark = SpanStyle(background = Color(0x99FAA61A), color = Color.White)
+    for (w in words) {
+        var i = lower.indexOf(w.lowercase())
+        while (i >= 0) { b.addStyle(mark, i, i + w.length); i = lower.indexOf(w.lowercase(), i + w.length) }
+    }
+    return b.toAnnotatedString()
+}
+
+@Composable
+private fun FindBar(q: String, onQ: (String) -> Unit, count: String, onOlder: () -> Unit, onNewer: () -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Column(Modifier.background(C.bg)) {
+        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClose) { Icon(Icons.Filled.Close, "Close search", tint = C.muted) }
+            TextField(
+                q, onQ, modifier = Modifier.weight(1f).focusRequester(focus),
+                placeholder = { Text("Find in this DM") }, singleLine = true, shape = RoundedCornerShape(8.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = C.rail, unfocusedContainerColor = C.rail,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+            )
+            Text(count, color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
+            IconButton(onOlder) { Icon(Icons.Filled.KeyboardArrowUp, "Older match", tint = C.text) }
+            IconButton(onNewer) { Icon(Icons.Filled.KeyboardArrowDown, "Newer match", tint = C.text) }
+        }
+        HorizontalDivider(color = C.rail, thickness = 1.dp)
     }
 }
 
@@ -604,10 +663,10 @@ private fun DateDivider(ts: Long) {
 }
 
 @Composable
-private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean) {
+private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean, find: String = "") {
     var reveal by remember { mutableStateOf(false) }
     val h24 = Store.use24h
-    val body = remember(m.content, reveal, h24) { Markdown.render(m.content, reveal, h24) }
+    val body = remember(m.content, reveal, h24, find) { markMatches(Markdown.render(m.content, reveal, h24), find) }
     val hasSpoiler = remember(m.content) { m.content.contains("||") }
     var base = Modifier.fillMaxWidth().background(if (highlighted) Color(0x405865F2) else Color.Transparent)
     if (hasSpoiler) base = base.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { reveal = !reveal }
