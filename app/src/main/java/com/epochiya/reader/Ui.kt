@@ -752,8 +752,6 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("You're viewing older messages", color = Color.White, fontSize = 13.sp)
-                        Spacer(Modifier.width(12.dp))
                         Text("Jump to present", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Icon(Icons.Filled.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(18.dp))
                     }
