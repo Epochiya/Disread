@@ -162,7 +162,7 @@ fun App() {
     val needIndex = Store.loaded && Store.indexes.isEmpty() && Store.channels.isEmpty() && !Store.skipIndex
     BoxWithConstraints(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
         if (needIndex) {
-            Onboarding(pickIndex, pickFiles)
+            Onboarding(pickIndex, pickFiles, pickFolder)
             if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
             return@BoxWithConstraints
         }
@@ -267,9 +267,11 @@ fun App() {
             title = { Text("Import messages", color = C.white) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BigButton("Conversation (channel.json + messages.json)", Icons.Filled.Forum) { importMenu = false; addConvo = true }
-                    BigButton("Whole data package ZIP", Icons.Filled.Description, color = C.side) { importMenu = false; pickFiles() }
-                    BigButton("Whole Messages folder", Icons.Filled.Folder, color = C.side) { importMenu = false; pickFolder() }
+                    Text("DROP EVERYTHING", color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    BigButton("Data package ZIP", Icons.Filled.Description) { importMenu = false; pickFiles() }
+                    BigButton("Unzipped package folder", Icons.Filled.Folder) { importMenu = false; pickFolder() }
+                    Text("SELECT & DROP", color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    BigButton("One conversation", Icons.Filled.Forum, color = C.side) { importMenu = false; addConvo = true }
                     BigButton("Another index.json", Icons.Filled.ListAlt, color = C.side) { importMenu = false; pickIndex() }
                     Text("Importing a chat again replaces its old copy.", color = C.muted, fontSize = 13.sp)
                 }
@@ -327,7 +329,7 @@ private fun RowScope.BottomItem(key: String, label: String, icon: ImageVector?, 
 }
 
 @Composable
-private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit) {
+private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(C.bg).verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -337,20 +339,35 @@ private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit) {
             Icon(Icons.Filled.Forum, null, tint = Color.White, modifier = Modifier.size(44.dp))
         }
         Spacer(Modifier.height(20.dp))
-        Text("Welcome to Reader", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "First, choose index.json from the Messages folder of your Discord data package. " +
-                "It holds the names of your DMs and channels, so each conversation you add gets its real name.",
-            color = C.muted, textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(28.dp))
-        BigButton("Choose index.json", Icons.Filled.ListAlt, onClick = pickIndex)
-        Spacer(Modifier.height(10.dp))
-        BigButton("I have the whole ZIP instead", Icons.Filled.Description, color = C.side, onClick = pickFiles)
+        Text("Welcome", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text("How do you want to add your Discord data?", color = C.muted, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(24.dp))
+        ChoiceCard(
+            "Drop everything", "Pick the whole data package. Names, friends and every chat are set up for you.",
+        ) {
+            BigButton("Data package ZIP", Icons.Filled.Description, onClick = pickFiles)
+            Spacer(Modifier.height(8.dp))
+            BigButton("Unzipped package folder", Icons.Filled.Folder, color = C.side, onClick = pickFolder)
+        }
+        Spacer(Modifier.height(14.dp))
+        ChoiceCard(
+            "Select & drop", "Start with index.json for names, then add only the conversations you want.",
+        ) {
+            BigButton("Choose index.json", Icons.Filled.ListAlt, color = C.side, onClick = pickIndex)
+        }
         Spacer(Modifier.height(16.dp))
         TextButton({ Store.skipIndexStep() }) { Text("Skip for now", color = C.muted) }
         if (Store.profiles.size > 1) TextButton({ Store.showSwitcher = true }) { Text("Switch profile", color = C.muted) }
+    }
+}
+
+@Composable
+private fun ChoiceCard(title: String, body: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.side).padding(16.dp)) {
+        Text(title, color = C.white, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(body, color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+        content()
     }
 }
 
@@ -425,19 +442,31 @@ private fun rememberFolderLauncher() =
 
 @Composable
 private fun ImportOverlay(status: String) {
+    val p = Store.importProgress
+    val shown by androidx.compose.animation.core.animateFloatAsState(p ?: 0f, label = "progress")
     Box(
         Modifier.fillMaxSize().background(Color(0xCC000000))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier.clip(RoundedCornerShape(12.dp)).background(C.bg).padding(28.dp),
+            Modifier.padding(32.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.bg).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            CircularProgressIndicator(color = C.blurple)
+            Text("Importing", color = C.white, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
-            Text(status, color = C.white)
-            Text("Keep the app open", color = C.muted, fontSize = 12.sp)
+            if (p != null) LinearProgressIndicator(
+                progress = { shown }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                color = C.blurple, trackColor = C.rail,
+            ) else LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)), color = C.blurple, trackColor = C.rail,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth()) {
+                Text(status, color = C.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (p != null) Text("${(p * 100).toInt()}%", color = C.white, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text("Keep the app open", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         }
     }
 }
@@ -1107,7 +1136,7 @@ private fun ProfileSwitcher(onDone: () -> Unit) {
                     Row(
                         Modifier.fillMaxWidth().combinedClickable(
                             onClick = { Store.switchProfile(p.id); onDone() },
-                            onLongClick = { if (!current && p.id != "default") removing = p },
+                            onLongClick = { if (Store.profiles.size > 1) removing = p },
                         ).padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1115,6 +1144,9 @@ private fun ProfileSwitcher(onDone: () -> Unit) {
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text(p.label, color = C.white, fontWeight = FontWeight.SemiBold)
                             Text(display, color = C.muted, fontSize = 13.sp)
+                        }
+                        if (Store.profiles.size > 1) IconButton({ removing = p }, Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.Delete, "Delete profile", tint = C.muted, modifier = Modifier.size(20.dp))
                         }
                         if (current) Box(Modifier.size(24.dp).clip(CircleShape).background(C.blurple), contentAlignment = Alignment.Center) {
                             Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
@@ -1138,15 +1170,15 @@ private fun ProfileSwitcher(onDone: () -> Unit) {
                 Spacer(Modifier.width(16.dp))
                 Text("Add a Profile", color = C.text, fontWeight = FontWeight.Medium)
             }
-            Text("Long-press a profile to remove it.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+
         }
     }
     removing?.let { p ->
         AlertDialog(
             onDismissRequest = { removing = null }, containerColor = C.bg,
-            title = { Text("Remove ${p.label}?", color = C.white) },
-            text = { Text("Its imported chats and settings are deleted from this phone.", color = C.text) },
-            confirmButton = { TextButton({ Store.deleteProfile(p.id); removing = null }) { Text("Remove", color = C.red) } },
+            title = { Text("Delete ${p.label}?", color = C.white) },
+            text = { Text("Its imported chats, indexes and settings are deleted from this phone. Your export files aren't touched.", color = C.text) },
+            confirmButton = { TextButton({ Store.deleteProfile(p.id); removing = null }) { Text("Delete", color = C.red) } },
             dismissButton = { TextButton({ removing = null }) { Text("Cancel") } },
         )
     }

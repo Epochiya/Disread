@@ -27,6 +27,7 @@ object Store {
 
     var channels by mutableStateOf<List<Channel>>(emptyList())
     var importStatus by mutableStateOf<String?>(null)
+    var importProgress by mutableStateOf<Float?>(null)
     var viewing by mutableStateOf<Uri?>(null)
     var showSwitcher by mutableStateOf(false)
     var loaded by mutableStateOf(false)
@@ -79,7 +80,7 @@ object Store {
 
     private fun openProfile(id: String) {
         if (::db.isInitialized) db.close()
-        profileId = if (profiles.any { it.id == id }) id else "default"
+        profileId = if (profiles.any { it.id == id }) id else profiles.first().id
         global.edit().putString("current", profileId).apply()
         db = Db(app, "reader${suffix(profileId)}.db")
         prefs = app.getSharedPreferences("settings${suffix(profileId)}", Context.MODE_PRIVATE)
@@ -113,7 +114,8 @@ object Store {
     }
 
     fun deleteProfile(id: String) {
-        if (id == "default" || id == profileId) return
+        if (profiles.size < 2 || importStatus != null) return
+        if (id == profileId) openProfile(profiles.first { it.id != id }.id)
         profiles = profiles.filter { it.id != id }; saveProfiles()
         app.deleteDatabase("reader${suffix(id)}.db")
         app.getSharedPreferences("settings${suffix(id)}", Context.MODE_PRIVATE).edit().clear().apply()
@@ -202,7 +204,7 @@ object Store {
 
     fun importIndex(uri: Uri) = scope.launch {
         try {
-            val isUser = withContext(Dispatchers.IO) { Importer(app, db) {}.importIndex(uri) }
+            val isUser = withContext(Dispatchers.IO) { Importer(app, db) { _, _ -> }.importIndex(uri) }
             reload()
             toast(if (isUser) "Loaded names for $friends friends" else "Index added: ${"%,d".format(indexes.lastOrNull()?.count ?: 0)} names")
         } catch (e: Exception) { toast("Couldn't read index: ${e.message ?: e.javaClass.simpleName}") }
@@ -210,7 +212,7 @@ object Store {
 
     fun replaceIndex(id: Long, uri: Uri) = scope.launch {
         try {
-            withContext(Dispatchers.IO) { Importer(app, db) {}.replaceIndex(id, uri) }
+            withContext(Dispatchers.IO) { Importer(app, db) { _, _ -> }.replaceIndex(id, uri) }
             reload()
             toast("Index updated: ${"%,d".format(indexes.firstOrNull { it.id == id }?.count ?: 0)} names")
         } catch (e: Exception) { toast("Couldn't read index: ${e.message ?: e.javaClass.simpleName}") }
@@ -225,11 +227,11 @@ object Store {
 
     private fun runImport(block: (Importer) -> Pair<Int, Int>) = scope.launch {
         if (importStatus != null) return@launch
-        importStatus = "Reading…"
+        importStatus = "Reading…"; importProgress = null
         try {
             var imp: Importer? = null
             val (chats, msgs) = withContext(Dispatchers.IO) {
-                val i = Importer(app, db) { s -> scope.launch { importStatus = s } }
+                val i = Importer(app, db) { s, p -> scope.launch { importStatus = s; importProgress = p } }
                 imp = i
                 block(i)
             }
@@ -247,7 +249,7 @@ object Store {
             reload()
             toast("Import failed: ${e.message ?: e.javaClass.simpleName}")
         } finally {
-            importStatus = null
+            importStatus = null; importProgress = null
         }
     }
 

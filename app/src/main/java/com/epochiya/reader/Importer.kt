@@ -19,7 +19,25 @@ import java.util.zip.ZipInputStream
  * Reads a Discord data package (ZIP), its Messages folder, or loose messages.json / messages.csv files
  * into the local database. Everything is streamed so huge exports don't need to fit in memory.
  */
-class Importer(private val ctx: Context, private val db: Db, private val progress: (String) -> Unit) {
+/** Counts bytes read, for the progress bar. */
+private class Counting(inner: InputStream) : FilterInputStream(inner) {
+    var count = 0L
+    override fun read(): Int = super.read().also { if (it >= 0) count++ }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) count += it }
+    override fun skip(n: Long): Long = super.skip(n).also { count += it }
+}
+
+class Importer(private val ctx: Context, private val db: Db, private val progress: (String, Float?) -> Unit) {
+    private var frac: Float? = null
+    private var counter: Counting? = null
+    private var totalBytes = 0L
+    private var filesTotal = 0
+    private var filesDone = 0
+    private fun report(s: String) {
+        counter?.let { c -> if (totalBytes > 0) frac = (c.count.toFloat() / totalBytes).coerceIn(0f, 1f) }
+        if (filesTotal > 0) frac = (filesDone.toFloat() / filesTotal).coerceIn(0f, 1f)
+        progress(s, frac)
+    }
 
     private class Meta(val kind: String, val name: String?, val guild: String?, val recipients: String?)
 
@@ -64,7 +82,12 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         val cid = id ?: ("file-" + Integer.toHexString((name + size(messages)).hashCode())).also {
             fileNames[it] = "Imported chat"
         }
-        open(messages) { if (name.lowercase().endsWith(".csv")) readCsv(it, cid) else readMessages(it, cid) }
+        totalBytes = size(messages)
+        ctx.contentResolver.openInputStream(messages)?.use { raw ->
+            val c = Counting(raw).also { counter = it }
+            val b = c.buffered(1 shl 16)
+            if (name.lowercase().endsWith(".csv")) readCsv(b, cid) else readMessages(b, cid)
+        }
         return finish()
     }
 
@@ -77,6 +100,8 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
 
     fun importTree(tree: Uri): Pair<Int, Int> {
         val rootId = DocumentsContract.getTreeDocumentId(tree)
+        progress("Looking through the folder…", null)
+        filesTotal = countMsgFiles(tree, rootId, 0).coerceAtLeast(1)
         walk(tree, rootId, rootName(tree, rootId), 0)
         return finish()
     }
@@ -93,6 +118,14 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             while (c.moveToNext()) out += Doc(c.getString(0), c.getString(1) ?: "", c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR)
         }
         return out
+    }
+
+    private fun countMsgFiles(tree: Uri, docId: String, depth: Int): Int {
+        if (depth > 6) return 0
+        val kids = children(tree, docId)
+        var n = if (kids.any { !it.dir && (it.name.equals("messages.json", true) || it.name.equals("messages.csv", true)) }) 1 else 0
+        for (d in kids) if (d.dir) n += countMsgFiles(tree, d.id, depth + 1)
+        return n
     }
 
     private fun rootName(tree: Uri, id: String): String =
@@ -121,6 +154,8 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             safe("$dirName/${msgFile.name}") {
                 open(uri(msgFile)) { if (msgFile.name.endsWith(".csv", true)) readCsv(it, id) else readMessages(it, id) }
             }
+            filesDone++
+            report("Imported ${"%,d".format(total)} messages…")
         }
         for (d in kids) if (d.dir) walk(tree, d.id, d.name, depth + 1)
     }
@@ -134,12 +169,15 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     }
 
     private fun zip(u: Uri) {
-        ctx.contentResolver.openInputStream(u)?.use { raw ->
+        totalBytes = size(u)
+        ctx.contentResolver.openInputStream(u)?.use { raw0 ->
+            val raw = Counting(raw0).also { counter = it }
             val z = ZipInputStream(raw.buffered(1 shl 16))
             val keep = object : FilterInputStream(z) { override fun close() {} }
             while (true) {
                 val e = z.nextEntry ?: break
                 if (e.isDirectory) continue
+                report("Reading ${e.name.substringAfterLast('/').ifEmpty { e.name }}…")
                 val segs = e.name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
                 if (segs.size >= 2 && segs.last().equals("user.json", true) && segs[segs.size - 2].equals("account", true)) {
                     safe(e.name) { readUser(keep) }; continue
@@ -274,7 +312,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         val att = attachments.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (content.isBlank() && att.isEmpty()) return  // nothing to show
         writer.add(id, parseTs(ts), content, att.joinToString("\n"))
-        if (++total % 2000 == 0) progress("Imported ${"%,d".format(total)} messages…")
+        if (++total % 1000 == 0) report("Imported ${"%,d".format(total)} messages…")
     }
 
     private fun readMessages(input: InputStream, id: String) {
@@ -323,7 +361,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     }
 
     private fun finish(): Pair<Int, Int> {
-        progress("Organizing chats…")
+        frac = 1f; filesTotal = 0; counter = null; progress("Organizing chats…", 1f)
         for ((id, m) in metas) if (id !in touched && db.updateMeta(id, m.kind, m.guild, m.name, m.recipients)) updated++
         for (id in touched) {
             val m = metas[id]
