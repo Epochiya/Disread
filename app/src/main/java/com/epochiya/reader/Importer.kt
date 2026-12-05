@@ -24,7 +24,6 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     private class Meta(val kind: String, val name: String?, val guild: String?)
 
     private val metas = HashMap<String, Meta>()
-    private val index = HashMap<String, String>()
     private val touched = LinkedHashSet<String>()
     private val fileNames = HashMap<String, String>()
     private val writer = db.Writer()
@@ -37,7 +36,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             val lower = name.lowercase()
             when {
                 lower.endsWith(".zip") -> zip(u)
-                lower == "index.json" -> open(u) { readIndex(it) }
+                lower.startsWith("index") && lower.endsWith(".json") -> open(u) { readIndex(it, name) }
                 lower == "channel.json" -> {}
                 else -> {
                     val id = "file-" + Integer.toHexString((name + size(u)).hashCode())
@@ -49,6 +48,20 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         }
         return finish()
     }
+
+    /** One conversation: its channel.json (optional, gives the id that index.json knows) and messages file. */
+    fun importPair(channel: Uri?, messages: Uri): Pair<Int, Int> {
+        var id: String? = null
+        if (channel != null) open(channel) { id = readChannel(it, null) }
+        val name = displayName(messages) ?: "messages.json"
+        val cid = id ?: ("file-" + Integer.toHexString((name + size(messages)).hashCode())).also {
+            fileNames[it] = "Imported chat"
+        }
+        open(messages) { if (name.lowercase().endsWith(".csv")) readCsv(it, cid) else readMessages(it, cid) }
+        return finish()
+    }
+
+    fun importIndex(u: Uri) { open(u) { readIndex(it, displayName(u) ?: "index.json") } }
 
     fun importTree(tree: Uri): Pair<Int, Int> {
         val root = DocumentFile.fromTreeUri(ctx, tree) ?: return 0 to 0
@@ -62,7 +75,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         val msgFile = kids.firstOrNull { it.isFile && (it.name.equals("messages.json", true) || it.name.equals("messages.csv", true)) }
         when {
             hasIndex != null -> {
-                open(hasIndex.uri) { readIndex(it) }
+                open(hasIndex.uri) { readIndex(it, "index.json (folder)") }
                 kids.filter { it.isDirectory }.forEach { channelDir(it) }
             }
             msgFile != null -> channelDir(dir)
@@ -93,7 +106,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
                 if (i < 0) continue
                 val rest = segs.drop(i + 1)
                 when {
-                    rest.size == 1 && rest[0].equals("index.json", true) -> readIndex(keep)
+                    rest.size == 1 && rest[0].equals("index.json", true) -> readIndex(keep, "index.json (package)")
                     rest.size == 2 -> {
                         val id = rest[0].removePrefix("c")
                         when (rest[1].lowercase()) {
@@ -109,23 +122,28 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
 
     // ---- parsers ----
 
-    private fun readIndex(input: InputStream) {
+    private fun readIndex(input: InputStream, label: String) {
         val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        val map = HashMap<String, String>()
         r.beginObject()
         while (r.hasNext()) {
             val k = r.nextName()
             val v = r.str()
-            if (v.isNotEmpty()) index[k] = v
+            if (v.isNotEmpty() && v != "None") map[k] = v
         }
         r.endObject()
+        db.addIndex(label, map)
     }
 
-    private fun readChannel(input: InputStream, id: String) {
+    /** Returns the channel id from the file (or [dirId]). */
+    private fun readChannel(input: InputStream, dirId: String?): String? {
         val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        var fileId: String? = null
         var type = ""; var name: String? = null; var guild: String? = null
         r.beginObject()
         while (r.hasNext()) {
             when (r.nextName()) {
+                "id" -> fileId = r.str().ifEmpty { null }
                 "type" -> type = r.str()
                 "name" -> name = r.str().ifEmpty { null }
                 "guild" -> if (r.peek() == JsonToken.BEGIN_OBJECT) {
@@ -141,9 +159,11 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             type == "1" || type.equals("DM", true) -> "dm"
             type == "3" || type.equals("GROUP_DM", true) -> "group"
             guild != null || type.startsWith("GUILD", true) || type in setOf("0", "2", "5", "10", "11", "12", "15") -> "guild"
-            else -> "other"
+            else -> "unknown"
         }
+        val id = dirId ?: fileId ?: return null
         metas[id] = Meta(kind, name, guild)
+        return id
     }
 
     private fun begin(id: String) {
@@ -200,19 +220,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         progress("Organizing chats…")
         for (id in touched) {
             val m = metas[id]
-            val idx = index[id]
-            val kind = m?.kind ?: when {
-                idx?.startsWith("Direct Message with") == true || id.startsWith("file-") -> "dm"
-                idx != null && idx.contains(" in ") -> "guild"
-                else -> "other"
-            }
-            val name = when (kind) {
-                "guild" -> m?.name ?: idx?.substringBefore(" in ") ?: "unknown"
-                "dm" -> idx?.removePrefix("Direct Message with ")?.removeSuffix("#0") ?: fileNames[id] ?: "Unknown user"
-                else -> m?.name ?: idx ?: fileNames[id] ?: "Unknown channel"
-            }
-            val guild = if (kind == "guild") m?.guild ?: idx?.substringAfter(" in ", "")?.ifBlank { null } ?: "Unknown server" else null
-            db.finishChannel(id, name, kind, guild)
+            db.finishChannel(id, m?.kind ?: "unknown", m?.guild, m?.name ?: fileNames[id])
         }
         return touched.size to total
     }

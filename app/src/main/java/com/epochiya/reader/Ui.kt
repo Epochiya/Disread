@@ -94,6 +94,11 @@ fun App() {
     var jump by rememberSaveable { mutableStateOf<Long?>(null) }
     var searchFromChat by rememberSaveable { mutableStateOf(false) }
     var importMenu by remember { mutableStateOf(false) }
+    var addConvo by remember { mutableStateOf(false) }
+    val indexPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) Store.importIndex(uri) }
+    val pickIndex = { indexPicker.launch(arrayOf("application/json", "text/plain", "*/*")) }
 
     val files = rememberLauncherForActivityResultCompat()
     val folder = rememberFolderLauncher()
@@ -105,7 +110,9 @@ fun App() {
     }
 
     Box(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
-        when (screen) {
+        val needIndex = Store.loaded && Store.indexes.isEmpty() && Store.channels.isEmpty() && !Store.skipIndex
+        if (needIndex) Onboarding(pickIndex, pickFiles)
+        else when (screen) {
             "chat" -> chat?.let { id ->
                 ChatScreen(
                     id, jump,
@@ -119,13 +126,13 @@ fun App() {
                 onBack = { screen = if (searchFromChat && chat != null) "chat" else "home" },
                 onOpen = { ch, id -> chat = ch; jump = id; screen = "chat" },
             )
-            "settings" -> SettingsScreen(onBack = { screen = "home" }, onImport = { importMenu = true })
+            "settings" -> SettingsScreen(onBack = { screen = "home" }, onImport = { importMenu = true }, pickIndex = pickIndex)
             else -> Home(
                 onOpen = { chat = it; jump = null; screen = "chat" },
                 onSearch = { searchFromChat = false; screen = "search" },
                 onSettings = { screen = "settings" },
                 onImport = { importMenu = true },
-                pickFiles = pickFiles, pickFolder = pickFolder,
+                onAddConvo = { addConvo = true }, pickFiles = pickFiles, pickFolder = pickFolder,
             )
         }
         Store.importStatus?.let { ImportOverlay(it) }
@@ -138,13 +145,100 @@ fun App() {
             title = { Text("Import messages", color = C.white) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BigButton("Data package ZIP or messages.json", Icons.Filled.Description) { importMenu = false; pickFiles() }
-                    BigButton("Messages folder", Icons.Filled.Folder) { importMenu = false; pickFolder() }
+                    BigButton("Conversation (channel.json + messages.json)", Icons.Filled.Forum) { importMenu = false; addConvo = true }
+                    BigButton("Whole data package ZIP", Icons.Filled.Description, color = C.side) { importMenu = false; pickFiles() }
+                    BigButton("Whole Messages folder", Icons.Filled.Folder, color = C.side) { importMenu = false; pickFolder() }
+                    BigButton("Another index.json", Icons.Filled.ListAlt, color = C.side) { importMenu = false; pickIndex() }
                     Text("Importing a chat again replaces its old copy.", color = C.muted, fontSize = 13.sp)
                 }
             },
             confirmButton = { TextButton({ importMenu = false }) { Text("Cancel") } },
         )
+    }
+    if (addConvo) AddConversationDialog { addConvo = false }
+}
+
+@Composable
+private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(C.bg).verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.size(88.dp).clip(RoundedCornerShape(28.dp)).background(C.blurple), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Forum, null, tint = Color.White, modifier = Modifier.size(44.dp))
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("Welcome to Reader", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "First, choose index.json from the Messages folder of your Discord data package. " +
+                "It holds the names of your DMs and channels, so each conversation you add gets its real name.",
+            color = C.muted, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(28.dp))
+        BigButton("Choose index.json", Icons.Filled.ListAlt, onClick = pickIndex)
+        Spacer(Modifier.height(10.dp))
+        BigButton("I have the whole ZIP instead", Icons.Filled.Description, color = C.side, onClick = pickFiles)
+        Spacer(Modifier.height(16.dp))
+        TextButton({ Store.skipIndexStep() }) { Text("Skip for now", color = C.muted) }
+    }
+}
+
+@Composable
+private fun AddConversationDialog(onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    var channel by remember { mutableStateOf<Uri?>(null) }
+    var messages by remember { mutableStateOf<Uri?>(null) }
+    val pickChannel = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { if (it != null) channel = it }
+    val pickMessages = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { if (it != null) messages = it }
+    val types = arrayOf("application/json", "text/csv", "text/comma-separated-values", "text/plain", "*/*")
+    fun label(u: Uri?) = u?.let { uri ->
+        ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    } ?: "picked"
+
+    AlertDialog(
+        onDismissRequest = onDone,
+        containerColor = C.bg,
+        title = { Text("Add conversation", color = C.white) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Open the conversation's folder (like c1234…) and pick its two files.", color = C.muted, fontSize = 13.sp)
+                StepButton("1. channel.json", channel?.let { label(it) }) { pickChannel.launch(types) }
+                StepButton("2. messages.json", messages?.let { label(it) }) { pickMessages.launch(types) }
+                val hint = if (Store.indexes.isEmpty()) "No index.json added yet, so the DM may show as Unknown user. Add one in Settings."
+                else "The name comes from your index.json (${Store.indexes.size} loaded)."
+                Text(hint, color = C.muted, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            TextButton({ messages?.let { Store.importPair(channel, it) }; onDone() }, enabled = messages != null) { Text("Import") }
+        },
+        dismissButton = { TextButton(onDone) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun StepButton(title: String, picked: String?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.side).clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (picked != null) Icons.Filled.CheckCircle else Icons.Filled.UploadFile, null,
+            tint = if (picked != null) C.green else C.muted,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, color = C.white, fontWeight = FontWeight.Medium)
+            Text(picked ?: "Tap to choose", color = C.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -230,10 +324,10 @@ private fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?,
 @Composable
 private fun Home(
     onOpen: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onImport: () -> Unit,
-    pickFiles: () -> Unit, pickFolder: () -> Unit,
+    onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit,
 ) {
     val chans = Store.channels
-    if (Store.loaded && chans.isEmpty()) { EmptyState(pickFiles, pickFolder, onSettings); return }
+    if (Store.loaded && chans.isEmpty()) { EmptyState(onAddConvo, pickFiles, pickFolder, onSettings); return }
 
     var guild by rememberSaveable { mutableStateOf<String?>(null) }
     val guilds = remember(chans) { chans.filter { it.kind == "guild" }.groupBy { it.guild ?: "Unknown server" } }
@@ -369,7 +463,7 @@ private fun EditChannelDialog(c: Channel, onDone: () -> Unit) {
 }
 
 @Composable
-private fun EmptyState(pickFiles: () -> Unit, pickFolder: () -> Unit, onSettings: () -> Unit) {
+private fun EmptyState(onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit, onSettings: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(C.bg).verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -386,13 +480,15 @@ private fun EmptyState(pickFiles: () -> Unit, pickFolder: () -> Unit, onSettings
             color = C.muted, textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(28.dp))
-        BigButton("Choose ZIP or messages.json", Icons.Filled.Description, onClick = pickFiles)
+        BigButton("Add conversation", Icons.Filled.Forum, onClick = onAddConvo)
         Spacer(Modifier.height(10.dp))
-        BigButton("Choose Messages folder", Icons.Filled.Folder, color = C.side, onClick = pickFolder)
+        BigButton("Whole data package ZIP", Icons.Filled.Description, color = C.side, onClick = pickFiles)
+        Spacer(Modifier.height(10.dp))
+        BigButton("Whole Messages folder", Icons.Filled.Folder, color = C.side, onClick = pickFolder)
         Spacer(Modifier.height(24.dp))
         Text(
-            "Get your package in Discord: Settings → Data & Privacy → Request all of my data.\n" +
-                "You can pick several messages.json files at once.",
+            "${Store.indexes.sumOf { it.count }} names loaded from ${Store.indexes.size} index file(s).\n" +
+                "Get your package in Discord: Settings → Data & Privacy → Request all of my data.",
             color = C.muted, fontSize = 13.sp, textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(16.dp))
@@ -671,7 +767,7 @@ private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, 
 // ---------------------------------------------------------------- settings
 
 @Composable
-private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit) {
+private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit, pickIndex: () -> Unit) {
     val ctx = LocalContext.current
     val pickAvatar = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
@@ -716,6 +812,30 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit) {
                 if (Store.avatar != null) TextButton({ Store.updateAvatar(null) }) { Text("Remove", color = C.muted) }
             }
             Text("The export doesn't include your name or picture, so set them here.", color = C.muted, fontSize = 12.sp)
+
+            Section("NAME INDEXES")
+            Text(
+                "Each index.json maps conversation ids to names. Add more than one (for example from older exports) " +
+                    "and all of them are used for matching.",
+                color = C.muted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            if (Store.indexes.isEmpty()) Text("No index added", color = C.text)
+            Store.indexes.forEach { ix ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(C.side)
+                        .padding(start = 14.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.ListAlt, null, tint = C.muted)
+                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                        Text(ix.label, color = C.white, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${"%,d".format(ix.count)} names", color = C.muted, fontSize = 12.sp)
+                    }
+                    IconButton({ Store.removeIndex(ix.id) }) { Icon(Icons.Filled.Close, "Remove", tint = C.muted) }
+                }
+            }
+            TextButton(pickIndex) { Text("Add index.json") }
 
             Section("APPEARANCE")
             SwitchRow("24-hour time", Store.use24h) { Store.update24h(it) }

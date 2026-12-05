@@ -10,15 +10,19 @@ data class Channel(
     val count: Int, val first: Long, val last: Long,
 )
 
+data class IndexFile(val id: Long, val label: String, val count: Int)
+
 data class Msg(val id: Long, val ts: Long, val content: String, val attachments: List<String>)
 
 data class Hit(val id: Long, val channel: String, val ts: Long, val content: String)
 
 /** Everything lives in one private SQLite file, with an FTS index for search. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 1) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE channels(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, guild TEXT, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE channels(id TEXT PRIMARY KEY, kind TEXT NOT NULL, guild TEXT, chname TEXT, custom TEXT, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE indexes(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, count INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE names(id TEXT NOT NULL, label TEXT NOT NULL, src INTEGER NOT NULL, PRIMARY KEY(id, src))")
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, ts INTEGER NOT NULL, content TEXT NOT NULL, attachments TEXT NOT NULL)")
         db.execSQL("CREATE INDEX msg_ch_ts ON messages(channel, ts, id)")
         try {
@@ -28,17 +32,63 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 1) {
         }
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        listOf("channels", "messages", "fts", "indexes", "names").forEach { db.execSQL("DROP TABLE IF EXISTS $it") }
+        onCreate(db)
+    }
 
     fun channels(): List<Channel> {
         val out = ArrayList<Channel>()
-        readableDatabase.rawQuery("SELECT id, name, kind, guild, count, first, last FROM channels ORDER BY last DESC", null).use { c ->
-            while (c.moveToNext()) out += Channel(
-                c.getString(0), c.getString(1), c.getString(2), if (c.isNull(3)) null else c.getString(3),
-                c.getInt(4), c.getLong(5), c.getLong(6),
-            )
+        readableDatabase.rawQuery(
+            "SELECT c.id, c.kind, c.guild, c.chname, c.custom, c.count, c.first, c.last, n.label FROM channels c " +
+                "LEFT JOIN (SELECT id, MAX(label) AS label FROM names GROUP BY id) n ON n.id = c.id ORDER BY c.last DESC", null,
+        ).use { c ->
+            fun s(i: Int) = if (c.isNull(i)) null else c.getString(i)
+            while (c.moveToNext()) out += resolve(c.getString(0), c.getString(1), s(2), s(3), s(4), s(8), c.getInt(5), c.getLong(6), c.getLong(7))
         }
         return out
+    }
+
+    /** Works out a chat's name: your rename, then index.json, then channel.json. */
+    private fun resolve(id: String, kind0: String, guild0: String?, chname: String?, custom: String?, label: String?, n: Int, a: Long, b: Long): Channel {
+        val kind = when {
+            kind0 != "unknown" -> kind0
+            label == null -> "dm"
+            label.startsWith("Direct Message with") -> "dm"
+            label.contains(" in ") -> "guild"
+            else -> "other"
+        }
+        val name = custom ?: when (kind) {
+            "guild" -> chname ?: label?.substringBefore(" in ")
+            "dm" -> label?.removePrefix("Direct Message with ")?.removeSuffix("#0") ?: chname
+            else -> label ?: chname
+        } ?: (if (kind == "dm") "Unknown user" else "Unknown channel") + " · " + id.takeLast(4)
+        val guild = if (kind == "guild") guild0 ?: label?.substringAfter(" in ", "")?.ifBlank { null } ?: "Unknown server" else null
+        return Channel(id, name, kind, guild, n, a, b)
+    }
+
+    fun indexes(): List<IndexFile> {
+        val out = ArrayList<IndexFile>()
+        readableDatabase.rawQuery("SELECT id, label, count FROM indexes ORDER BY id", null).use { c ->
+            while (c.moveToNext()) out += IndexFile(c.getLong(0), c.getString(1), c.getInt(2))
+        }
+        return out
+    }
+
+    fun addIndex(label: String, entries: Map<String, String>) {
+        val w = writableDatabase
+        w.beginTransaction()
+        try {
+            val src = w.insert("indexes", null, ContentValues().apply { put("label", label); put("count", entries.size) })
+            val st = w.compileStatement("INSERT OR REPLACE INTO names(id, label, src) VALUES(?,?,?)")
+            for ((k, v) in entries) { st.bindString(1, k); st.bindString(2, v); st.bindLong(3, src); st.executeInsert() }
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+    }
+
+    fun removeIndex(id: Long) {
+        writableDatabase.delete("names", "src=?", arrayOf(id.toString()))
+        writableDatabase.delete("indexes", "id=?", arrayOf(id.toString()))
     }
 
     /** Newest first: the chat list is drawn bottom-up, like Discord. */
@@ -75,17 +125,24 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 1) {
         val w = writableDatabase
         w.execSQL("DELETE FROM fts WHERE docid IN (SELECT id FROM messages WHERE channel=?)", arrayOf(id))
         w.execSQL("DELETE FROM messages WHERE channel=?", arrayOf(id))
-        w.execSQL("DELETE FROM channels WHERE id=?", arrayOf(id))
     }
 
-    fun finishChannel(id: String, name: String, kind: String, guild: String?) {
+    fun deleteChannel(id: String) {
+        clearChannel(id)
+        writableDatabase.execSQL("DELETE FROM channels WHERE id=?", arrayOf(id))
+    }
+
+    fun finishChannel(id: String, kind: String, guild: String?, chname: String?) {
         val w = writableDatabase
+        val custom = w.rawQuery("SELECT custom FROM channels WHERE id=?", arrayOf(id)).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+        }
         w.rawQuery("SELECT COUNT(*), MIN(ts), MAX(ts) FROM messages WHERE channel=?", arrayOf(id)).use { c ->
             c.moveToFirst()
             val n = c.getInt(0)
             if (n == 0) { w.delete("channels", "id=?", arrayOf(id)); return }
             val v = ContentValues().apply {
-                put("id", id); put("name", name); put("kind", kind); put("guild", guild)
+                put("id", id); put("kind", kind); put("guild", guild); put("chname", chname); put("custom", custom)
                 put("count", n); put("first", c.getLong(1)); put("last", c.getLong(2))
             }
             w.insertWithOnConflict("channels", null, v, SQLiteDatabase.CONFLICT_REPLACE)
@@ -93,12 +150,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 1) {
     }
 
     fun rename(id: String, name: String) {
-        writableDatabase.execSQL("UPDATE channels SET name=? WHERE id=?", arrayOf(name, id))
+        writableDatabase.execSQL("UPDATE channels SET custom=? WHERE id=?", arrayOf(name.ifBlank { null }, id))
     }
 
     fun wipe() {
         val w = writableDatabase
         w.execSQL("DELETE FROM fts"); w.execSQL("DELETE FROM messages"); w.execSQL("DELETE FROM channels")
+        w.execSQL("DELETE FROM names"); w.execSQL("DELETE FROM indexes")
         w.execSQL("VACUUM")
     }
 

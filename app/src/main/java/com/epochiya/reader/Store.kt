@@ -28,6 +28,8 @@ object Store {
     var channels by mutableStateOf<List<Channel>>(emptyList())
     var importStatus by mutableStateOf<String?>(null)
     var loaded by mutableStateOf(false)
+    var indexes by mutableStateOf<List<IndexFile>>(emptyList())
+    var skipIndex by mutableStateOf(false); private set
 
     var name by mutableStateOf("You"); private set
     var use24h by mutableStateOf(false); private set
@@ -48,6 +50,7 @@ object Store {
         use24h = prefs.getBoolean("24h", false)
         compact = prefs.getBoolean("compact", false)
         photoTree = prefs.getString("photoTree", null)
+        skipIndex = prefs.getBoolean("skipIndex", false)
         scope.launch {
             avatar = withContext(Dispatchers.IO) { Images.decodeFile(avatarFile) }
             reload()
@@ -58,6 +61,7 @@ object Store {
 
     suspend fun reload() {
         channels = withContext(Dispatchers.IO) { db.channels() }
+        indexes = withContext(Dispatchers.IO) { db.indexes() }
     }
 
     fun updateName(v: String) { name = v; prefs.edit().putString("name", v).apply() }
@@ -112,6 +116,19 @@ object Store {
 
     fun importFiles(uris: List<Uri>) = runImport { it.importFiles(uris) }
     fun importTree(uri: Uri) = runImport { it.importTree(uri) }
+    fun importPair(channel: Uri?, messages: Uri) = runImport { it.importPair(channel, messages) }
+
+    fun importIndex(uri: Uri) = scope.launch {
+        try {
+            withContext(Dispatchers.IO) { Importer(app, db) {}.importIndex(uri) }
+            reload()
+            toast("Index added: ${"%,d".format(indexes.lastOrNull()?.count ?: 0)} names")
+        } catch (e: Exception) { toast("Couldn't read index: ${e.message ?: e.javaClass.simpleName}") }
+    }
+
+    fun removeIndex(id: Long) = scope.launch { withContext(Dispatchers.IO) { db.removeIndex(id) }; reload() }
+
+    fun skipIndexStep() { skipIndex = true; prefs.edit().putBoolean("skipIndex", true).apply() }
 
     private fun runImport(block: (Importer) -> Pair<Int, Int>) = scope.launch {
         if (importStatus != null) return@launch
@@ -121,7 +138,7 @@ object Store {
                 block(Importer(app, db) { s -> scope.launch { importStatus = s } })
             }
             reload()
-            toast(if (chats == 0) "No Discord messages found there" else "Imported ${"%,d".format(msgs)} messages in $chats chats")
+            toast(if (chats == 0 && msgs == 0) "No messages imported" else "Imported ${"%,d".format(msgs)} messages in $chats chats")
         } catch (e: Exception) {
             reload()
             toast("Import failed: ${e.message ?: e.javaClass.simpleName}")
@@ -135,7 +152,7 @@ object Store {
     }
 
     fun deleteChannel(id: String) = scope.launch {
-        withContext(Dispatchers.IO) { db.clearChannel(id) }; reload()
+        withContext(Dispatchers.IO) { db.deleteChannel(id) }; reload()
     }
 
     fun wipe() = scope.launch {
