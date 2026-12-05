@@ -189,7 +189,8 @@ fun App() {
         val span = constraints.maxWidth - with(density) { peekDp.toPx() }
         val fullW = maxWidth
         val f = panel.value
-        val dragOn = chat != null && !searching
+        val onHome = tab == "home"
+        val dragOn = chat != null && !searching && onHome
         fun finish(v: Float) {
             val cur = panel.value
             val vf = v / span
@@ -235,8 +236,8 @@ fun App() {
 
         // Layer 1: sidebar (servers, DMs, Media, You) with the bottom bar.
         // Like Discord, the menu ends where the peeking chat begins, so nothing is hidden under it.
-        if (chat == null || f > 0.001f) Column(
-            Modifier.fillMaxHeight().then(if (chat != null) Modifier.width(fullW - peekDp) else Modifier.fillMaxWidth())
+        if (chat == null || f > 0.001f || !onHome) Column(
+            Modifier.fillMaxHeight().then(if (chat != null && onHome) Modifier.width(fullW - peekDp) else Modifier.fillMaxWidth())
         ) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 androidx.compose.animation.Crossfade(targetState = tab, animationSpec = androidx.compose.animation.core.tween(180), label = "tab") { t ->
@@ -259,12 +260,12 @@ fun App() {
 
         // Layer 2: profile panel, revealed by swiping the chat left.
         val ch = chat
-        if (ch != null && f < -0.001f) Box(Modifier.fillMaxSize().padding(start = peekDp)) {
+        if (ch != null && onHome && f < -0.001f) Box(Modifier.fillMaxSize().padding(start = peekDp)) {
             ChatInfo(ch, onSearch = { searchFromChat = true; search.reset(); searching = true })
         }
 
-        // Layer 3: the chat panel itself, dragged and flung horizontally.
-        if (ch != null) {
+        // Layer 3: the chat panel itself. Like Discord, it only peeks beside Home; Media and You are full screen.
+        if (ch != null && onHome) {
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { translationX = f * span; shadowElevation = if (f != 0f) 24f else 0f }
@@ -718,7 +719,7 @@ private fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(8.dp)).background(bg)
             .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLong)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         when (c.kind) {
@@ -731,18 +732,14 @@ private fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    c.name, color = C.white, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    c.name, color = C.white, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                 )
                 Spacer(Modifier.weight(1f))
                 Text(Fmt.ago(c.last), color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
             }
             val preview = c.preview?.takeIf { it.isNotBlank() }?.let { "${Store.name}: ${it.replace('\n', ' ')}" } ?: "${Store.name} sent an attachment"
-            Text(preview, color = C.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                (c.username?.let { "@$it · " } ?: "") + "${"%,d".format(c.count)} messages · ${Fmt.range(c)}",
-                color = C.muted.copy(alpha = 0.75f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            Text(preview, color = C.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
