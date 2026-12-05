@@ -511,16 +511,17 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
     var fq by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<Long>>(emptyList()) }
     var pos by remember { mutableStateOf(0) }
+    var anyWord by remember { mutableStateOf(false) }
     val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
     fun goTo(p: Int) {
         val id = hits.getOrNull(p) ?: return
         pos = p
         indexOf[id]?.let { pendingIndex = it; highlight = id }
     }
-    LaunchedEffect(fq, finding) {
+    LaunchedEffect(fq, finding, anyWord) {
         if (!finding || fq.isBlank()) { hits = emptyList(); return@LaunchedEffect }
         delay(250)
-        hits = withContext(Dispatchers.IO) { Store.db.search(fq, id).map { it.id } }
+        hits = withContext(Dispatchers.IO) { Store.db.search(fq, id, anyWord).map { it.id } }
         pos = 0
         if (hits.isNotEmpty()) indexOf[hits[0]]?.let { pendingIndex = it; highlight = hits[0] }
     }
@@ -543,6 +544,7 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             onOlder = { if (pos + 1 < hits.size) goTo(pos + 1) },
             onNewer = { if (pos > 0) goTo(pos - 1) },
             onClose = { finding = false; fq = "" },
+            anyWord = anyWord, onAnyWord = { anyWord = it },
         ) else TopBar(ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack) {
             IconButton({ finding = true }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
             IconButton(onSearch) { Icon(Icons.Filled.ManageSearch, "Search results list", tint = C.muted) }
@@ -610,7 +612,15 @@ private fun markMatches(text: androidx.compose.ui.text.AnnotatedString, find: St
 }
 
 @Composable
-private fun FindBar(q: String, onQ: (String) -> Unit, count: String, onOlder: () -> Unit, onNewer: () -> Unit, onClose: () -> Unit) {
+private fun MatchModeChips(anyWord: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(!anyWord, { onChange(false) }, label = { Text("All words") })
+        FilterChip(anyWord, { onChange(true) }, label = { Text("Any word") })
+    }
+}
+
+@Composable
+private fun FindBar(q: String, onQ: (String) -> Unit, count: String, onOlder: () -> Unit, onNewer: () -> Unit, onClose: () -> Unit, anyWord: Boolean, onAnyWord: (Boolean) -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     Column(Modifier.background(C.bg)) {
@@ -628,6 +638,7 @@ private fun FindBar(q: String, onQ: (String) -> Unit, count: String, onOlder: ()
             IconButton(onOlder) { Icon(Icons.Filled.KeyboardArrowUp, "Older match", tint = C.text) }
             IconButton(onNewer) { Icon(Icons.Filled.KeyboardArrowDown, "Newer match", tint = C.text) }
         }
+        MatchModeChips(anyWord, onAnyWord, Modifier.padding(start = 12.dp, bottom = 6.dp))
         HorizontalDivider(color = C.rail, thickness = 1.dp)
     }
 }
@@ -759,16 +770,17 @@ private fun share(ctx: Context, url: String) {
 private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, Long) -> Unit) {
     var q by rememberSaveable { mutableStateOf("") }
     var thisChat by rememberSaveable { mutableStateOf(scopeId != null) }
+    var anyWord by rememberSaveable { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Hit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     val names = remember(Store.channels) { Store.channels.associateBy { it.id } }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    LaunchedEffect(q, thisChat) {
+    LaunchedEffect(q, thisChat, anyWord) {
         if (q.isBlank()) { results = emptyList(); return@LaunchedEffect }
         delay(250)
         searching = true
-        results = withContext(Dispatchers.IO) { Store.db.search(q, if (thisChat) scopeId else null) }
+        results = withContext(Dispatchers.IO) { Store.db.search(q, if (thisChat) scopeId else null, anyWord) }
         searching = false
     }
 
@@ -793,6 +805,7 @@ private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, 
             FilterChip(thisChat, { thisChat = true }, label = { Text("This chat") })
             FilterChip(!thisChat, { thisChat = false }, label = { Text("All chats") })
         }
+        MatchModeChips(anyWord, { anyWord = it }, Modifier.padding(horizontal = 12.dp))
         if (q.isNotBlank() && !searching) Text(
             if (results.size >= 500) "500+ results" else "${results.size} results",
             color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -813,7 +826,7 @@ private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, 
                         Text(Fmt.stamp(h.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
                     }
                     Text(
-                        Markdown.render(h.content, true, Store.use24h), color = C.text, fontSize = 15.sp,
+                        markMatches(Markdown.render(h.content, true, Store.use24h), q), color = C.text, fontSize = 15.sp,
                         maxLines = 4, overflow = TextOverflow.Ellipsis,
                     )
                 }

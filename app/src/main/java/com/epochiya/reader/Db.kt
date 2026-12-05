@@ -105,10 +105,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 2) {
         return out
     }
 
-    fun search(query: String, channel: String?): List<Hit> {
+    fun search(query: String, channel: String?, any: Boolean = false): List<Hit> {
         val words = query.split(Regex("\\s+")).map { it.replace("\"", "") }.filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
-        val match = words.joinToString(" ") { "\"$it*\"" }
+        val match = words.joinToString(if (any) " OR " else " ") { "\"$it*\"" }
         val sql = "SELECT m.id, m.channel, m.ts, m.content FROM fts JOIN messages m ON m.id = fts.docid WHERE fts MATCH ?" +
             (if (channel != null) " AND m.channel = ?" else "") + " ORDER BY m.ts DESC LIMIT 500"
         val args = if (channel != null) arrayOf(match, channel) else arrayOf(match)
