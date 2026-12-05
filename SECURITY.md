@@ -31,7 +31,8 @@ Disread handles private message history, so it's built to keep that history on y
 - Fingerprint uses Android's own BiometricPrompt. Disread never sees fingerprint data.
 - **Block screenshots** (Privacy & App Lock) is a separate switch. When it's on, screenshots and screen recordings come
   out black and Disread is blanked in the recent-apps screen (`FLAG_SECURE`).
-- The lock comes back after you leave the app (immediately, or after 1, 5 or 30 minutes).
+- The lock comes back after you leave the app (immediately, or after 1, 5 or 30 minutes), or, if you prefer, only when
+  the app is closed (backed out of or swiped away from recents).
 - Taps are ignored while another app draws on top of Disread, which protects against tapjacking.
 
 ## Permissions

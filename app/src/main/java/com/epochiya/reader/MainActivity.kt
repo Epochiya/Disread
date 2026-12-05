@@ -90,4 +90,5 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() { super.onStop(); if (!isChangingConfigurations) Store.onLeave() }
     override fun onStart() { super.onStart(); Store.onReturn() }
+    override fun onDestroy() { super.onDestroy(); if (isFinishing) Store.onClosed() }
 }

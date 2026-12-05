@@ -327,7 +327,7 @@ private fun PrivacyPage(onBack: () -> Unit) {
         if (!canBio) Text("Fingerprint isn't set up on this phone.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         if (Store.lockMode != "off") {
             Group("Lock again after leaving for") {
-                listOf(0L to "Immediately", 60_000L to "1 minute", 300_000L to "5 minutes", 1_800_000L to "30 minutes").forEachIndexed { i, (ms, label) ->
+                listOf(0L to "Immediately", 60_000L to "1 minute", 300_000L to "5 minutes", 1_800_000L to "30 minutes", -1L to "Only after closing the app").forEachIndexed { i, (ms, label) ->
                     if (i > 0) GroupDivider()
                     RadioRow(label, Store.lockAfter == ms) { Store.changeLockAfter(ms) }
                 }

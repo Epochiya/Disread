@@ -150,8 +150,11 @@ object Store {
     }
     fun changeLockAfter(ms: Long) { lockAfter = ms; global.edit().putLong("lockAfter", ms).apply() }
     fun onLeave() { leftAt = System.currentTimeMillis() }
+    /** The app was closed (backed out of, or removed from recents). */
+    fun onClosed() { if (lockMode != "off") locked = true }
     fun onReturn() {
-        if (lockMode != "off" && leftAt > 0 && System.currentTimeMillis() - leftAt >= lockAfter) locked = true
+        // lockAfter < 0: only lock when the app is closed, not when switching apps
+        if (lockMode != "off" && lockAfter >= 0 && leftAt > 0 && System.currentTimeMillis() - leftAt >= lockAfter) locked = true
         leftAt = 0
     }
 
