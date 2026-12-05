@@ -512,6 +512,12 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
     var hits by remember { mutableStateOf<List<Long>>(emptyList()) }
     var pos by remember { mutableStateOf(0) }
     var anyWord by remember { mutableStateOf(false) }
+    var tab by rememberSaveable(id) { mutableStateOf(0) }  // 0 messages, 1 attachments, 2 spoilers
+    val atts = remember(msgs) { msgs.orEmpty().flatMap { m -> m.attachments.map { m to it } } }
+    val spoilers = remember(atts) {
+        atts.filter { (m, url) -> Fmt.fileName(url).contains("spoiler", true) || m.content.contains("spoiler", true) }
+    }
+    fun jumpToMsg(mid: Long) { tab = 0; indexOf[mid]?.let { pendingIndex = it; highlight = mid } }
     val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
     fun goTo(p: Int) {
         val id = hits.getOrNull(p) ?: return
@@ -546,12 +552,25 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             onClose = { finding = false; fq = "" },
             anyWord = anyWord, onAnyWord = { anyWord = it },
         ) else TopBar(ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack) {
-            IconButton({ finding = true }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
+            IconButton({ finding = true; tab = 0 }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
             IconButton(onSearch) { Icon(Icons.Filled.ManageSearch, "Search results list", tint = C.muted) }
             IconButton({ showDate = true }) { Icon(Icons.Filled.CalendarMonth, "Jump to date", tint = C.muted) }
         }
         val l = msgs
-        when {
+        if (l != null && !finding) TabRow(
+            selectedTabIndex = tab, containerColor = C.bg, contentColor = C.white,
+            indicator = { pos -> TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(pos[tab]), color = C.blurple) },
+            divider = { HorizontalDivider(color = C.rail) },
+        ) {
+            Tab(tab == 0, { tab = 0 }, text = { Text("Messages") }, unselectedContentColor = C.muted)
+            Tab(tab == 1, { tab = 1 }, text = { Text("Attachments ${atts.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+            Tab(tab == 2, { tab = 2 }, text = { Text("Spoilers ${spoilers.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+        }
+        if (l != null && tab != 0 && !finding) AttachmentList(
+            if (tab == 1) atts else spoilers,
+            empty = if (tab == 1) "No attachments in this chat" else "No spoiler attachments in this chat",
+            onJump = { jumpToMsg(it) },
+        ) else when {
             l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
             l.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No messages", color = C.muted) }
             else -> LazyColumn(
@@ -609,6 +628,33 @@ private fun markMatches(text: androidx.compose.ui.text.AnnotatedString, find: St
         while (i >= 0) { b.addStyle(mark, i, i + w.length); i = lower.indexOf(w.lowercase(), i + w.length) }
     }
     return b.toAnnotatedString()
+}
+
+@Composable
+private fun AttachmentList(items: List<Pair<Msg, String>>, empty: String, onJump: (Long) -> Unit) {
+    if (items.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(empty, color = C.muted) }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+        items(items.size, key = { i -> "${items[i].first.id}:${items[i].second}:$i" }) { i ->
+            val (m, url) = items[i]
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(Fmt.stamp(m.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
+                AttachmentView(url)
+                if (m.content.isNotBlank()) Text(
+                    Markdown.render(m.content, true, Store.use24h), color = C.text, fontSize = 14.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                TextButton({ onJump(m.id) }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Icon(Icons.Filled.ChatBubbleOutline, null, tint = C.link, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Jump to message", color = C.link)
+                }
+            }
+            HorizontalDivider(color = C.divider.copy(alpha = 0.4f))
+        }
+    }
 }
 
 @Composable
