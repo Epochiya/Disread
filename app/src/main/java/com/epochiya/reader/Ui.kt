@@ -675,13 +675,13 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit) {
     val ctx = LocalContext.current
     val pickAvatar = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) Store.setAvatar(uri) }
+    ) { uri -> if (uri != null) Store.updateAvatar(uri) }
     val pickPhotos = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
             try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
-            Store.setPhotoTree(uri)
+            Store.updatePhotoTree(uri)
         }
     }
     var name by remember { mutableStateOf(Store.name) }
@@ -701,7 +701,7 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit) {
                 }) { Avatar(Store.name, 64.dp, Store.avatar) }
                 Spacer(Modifier.width(16.dp))
                 OutlinedTextField(
-                    name, { name = it; if (it.isNotBlank()) Store.setName(it.trim()) },
+                    name, { name = it; if (it.isNotBlank()) Store.updateName(it.trim()) },
                     label = { Text("Display name") }, singleLine = true, modifier = Modifier.weight(1f),
                 )
             }
@@ -713,13 +713,13 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit) {
                         )
                     )
                 }) { Text("Choose avatar") }
-                if (Store.avatar != null) TextButton({ Store.setAvatar(null) }) { Text("Remove", color = C.muted) }
+                if (Store.avatar != null) TextButton({ Store.updateAvatar(null) }) { Text("Remove", color = C.muted) }
             }
             Text("The export doesn't include your name or picture, so set them here.", color = C.muted, fontSize = 12.sp)
 
             Section("APPEARANCE")
-            SwitchRow("24-hour time", Store.use24h) { Store.set24h(it) }
-            SwitchRow("Compact message layout", Store.compact) { Store.setCompact(it) }
+            SwitchRow("24-hour time", Store.use24h) { Store.update24h(it) }
+            SwitchRow("Compact message layout", Store.compact) { Store.updateCompact(it) }
 
             Section("PHOTOS")
             Text(
@@ -738,7 +738,7 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit) {
             )
             Row {
                 TextButton({ pickPhotos.launch(null) }) { Text(if (tree == null) "Choose folder" else "Change folder") }
-                if (tree != null) TextButton({ Store.setPhotoTree(null) }) { Text("Clear", color = C.muted) }
+                if (tree != null) TextButton({ Store.updatePhotoTree(null) }) { Text("Clear", color = C.muted) }
             }
 
             Section("DATA")

@@ -60,11 +60,11 @@ object Store {
         channels = withContext(Dispatchers.IO) { db.channels() }
     }
 
-    fun setName(v: String) { name = v; prefs.edit().putString("name", v).apply() }
-    fun set24h(v: Boolean) { use24h = v; prefs.edit().putBoolean("24h", v).apply() }
-    fun setCompact(v: Boolean) { compact = v; prefs.edit().putBoolean("compact", v).apply() }
+    fun updateName(v: String) { name = v; prefs.edit().putString("name", v).apply() }
+    fun update24h(v: Boolean) { use24h = v; prefs.edit().putBoolean("24h", v).apply() }
+    fun updateCompact(v: Boolean) { compact = v; prefs.edit().putBoolean("compact", v).apply() }
 
-    fun setAvatar(uri: Uri?) = scope.launch {
+    fun updateAvatar(uri: Uri?) = scope.launch {
         if (uri == null) { avatarFile.delete(); avatar = null; return@launch }
         avatar = withContext(Dispatchers.IO) {
             val bmp = Images.decodeBitmap(app, uri, 256) ?: return@withContext null
@@ -73,7 +73,7 @@ object Store {
         }
     }
 
-    fun setPhotoTree(uri: Uri?) {
+    fun updatePhotoTree(uri: Uri?) {
         photoTree = uri?.toString()
         prefs.edit().putString("photoTree", photoTree).apply()
         scope.launch { indexPhotos() }
