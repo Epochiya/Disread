@@ -1074,7 +1074,6 @@ private fun share(ctx: Context, url: String) {
 
 // ---------------------------------------------------------------- search
 
-@Composable
 class SearchState {
     var q by mutableStateOf("")
     var thisChat by mutableStateOf<Boolean?>(null)
