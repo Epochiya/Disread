@@ -34,6 +34,10 @@ object Store {
     var name by mutableStateOf("You"); private set
     var use24h by mutableStateOf(false); private set
     var compact by mutableStateOf(false); private set
+    var palette by mutableStateOf(Themes[0]); private set
+    /** Where you were: last chat and per-chat scroll positions. */
+    var lastChat: String? = null; private set
+    var lastGuild: String? = null; private set
     var avatar by mutableStateOf<ImageBitmap?>(null); private set
     var photoTree by mutableStateOf<String?>(null); private set
     var photos by mutableStateOf<Map<String, Uri>>(emptyMap()); private set
@@ -51,6 +55,10 @@ object Store {
         compact = prefs.getBoolean("compact", false)
         photoTree = prefs.getString("photoTree", null)
         skipIndex = prefs.getBoolean("skipIndex", false)
+        palette = Themes.firstOrNull { it.key == prefs.getString("theme", "dark") } ?: Themes[0]
+        lastChat = prefs.getString("lastChat", null)
+        lastOpened = lastChat
+        lastGuild = prefs.getString("lastGuild", null)
         scope.launch {
             avatar = withContext(Dispatchers.IO) { Images.decodeFile(avatarFile) }
             reload()
@@ -67,6 +75,21 @@ object Store {
 
     fun updateName(v: String) { name = v; prefs.edit().putString("name", v).apply() }
     fun update24h(v: Boolean) { use24h = v; prefs.edit().putBoolean("24h", v).apply() }
+    fun updateTheme(p: Palette) { palette = p; prefs.edit().putString("theme", p.key).apply() }
+    var lastOpened by mutableStateOf<String?>(null)
+    fun rememberChat(id: String?) {
+        if (id != null) lastOpened = id
+        lastChat = id; prefs.edit().putString("lastChat", id).apply()
+    }
+    fun rememberGuild(g: String?) { lastGuild = g; prefs.edit().putString("lastGuild", g).apply() }
+    fun savePos(chat: String, msgId: Long, offset: Int) {
+        prefs.edit().putLong("pos_$chat", msgId).putInt("off_$chat", offset).apply()
+    }
+    fun pos(chat: String): Pair<Long, Int>? =
+        if (prefs.contains("pos_$chat")) prefs.getLong("pos_$chat", 0) to prefs.getInt("off_$chat", 0) else null
+    fun saveTab(chat: String, tab: Int) { prefs.edit().putInt("tab_$chat", tab).apply() }
+    fun tab(chat: String) = prefs.getInt("tab_$chat", 0)
+
     fun updateCompact(v: Boolean) { compact = v; prefs.edit().putBoolean("compact", v).apply() }
 
     fun updateAvatar(uri: Uri?) = scope.launch {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +34,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -51,35 +54,55 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 
+class Palette(
+    val key: String, val label: String, val light: Boolean,
+    val bg: Color, val side: Color, val rail: Color, val text: Color, val white: Color,
+    val muted: Color, val divider: Color, val selected: Color, val input: Color,
+)
+
+val Themes = listOf(
+    Palette("dark", "Dark", false, Color(0xFF313338), Color(0xFF2B2D31), Color(0xFF1E1F22), Color(0xFFDBDEE1), Color(0xFFF2F3F5), Color(0xFF949BA4), Color(0xFF3F4147), Color(0xFF404249), Color(0xFF383A40)),
+    Palette("ash", "Ash", false, Color(0xFF323339), Color(0xFF26272C), Color(0xFF1A1A1E), Color(0xFFDCDDE0), Color(0xFFF2F3F5), Color(0xFF9597A0), Color(0xFF3C3D44), Color(0xFF41424A), Color(0xFF393A41)),
+    Palette("onyx", "Onyx", false, Color(0xFF070709), Color(0xFF0F1012), Color(0xFF000000), Color(0xFFDCDEE1), Color(0xFFFFFFFF), Color(0xFF8C8F98), Color(0xFF1F2024), Color(0xFF26272B), Color(0xFF16171A)),
+    Palette("light", "Light", true, Color(0xFFFFFFFF), Color(0xFFF2F3F5), Color(0xFFE3E5E8), Color(0xFF313338), Color(0xFF060607), Color(0xFF5C5E66), Color(0xFFE1E2E4), Color(0xFFD7D9DC), Color(0xFFEBEDEF)),
+)
+
+/** Colors follow the chosen theme; reading them inside composables recomposes on change. */
 object C {
-    val bg = Color(0xFF313338)
-    val side = Color(0xFF2B2D31)
-    val rail = Color(0xFF1E1F22)
-    val text = Color(0xFFDBDEE1)
-    val white = Color(0xFFF2F3F5)
-    val muted = Color(0xFF949BA4)
+    private val p get() = Store.palette
+    val bg get() = p.bg
+    val side get() = p.side
+    val rail get() = p.rail
+    val text get() = p.text
+    val white get() = p.white
+    val muted get() = p.muted
+    val divider get() = p.divider
+    val selected get() = p.selected
+    val input get() = p.input
     val blurple = Color(0xFF5865F2)
-    val link = Color(0xFF00A8FC)
+    val link get() = if (p.light) Color(0xFF006CE7) else Color(0xFF00A8FC)
     val green = Color(0xFF23A55A)
     val red = Color(0xFFDA373C)
-    val divider = Color(0xFF3F4147)
-    val selected = Color(0xFF404249)
     private val avatarColors = listOf(0xFF5865F2, 0xFF757E8A, 0xFF3BA55C, 0xFFFAA61A, 0xFFED4245, 0xFFEB459E).map { Color(it) }
     fun forName(s: String) = avatarColors[(s.hashCode() and 0x7fffffff) % avatarColors.size]
 }
 
 @Composable
 fun ReaderTheme(content: @Composable () -> Unit) {
+    val base = if (Store.palette.light) lightColorScheme() else darkColorScheme()
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = base.copy(
             primary = C.blurple, onPrimary = Color.White, background = C.bg, onBackground = C.text,
             surface = C.side, onSurface = C.text, surfaceVariant = C.rail, onSurfaceVariant = C.muted,
-            surfaceContainerHigh = C.side, surfaceContainerHighest = C.rail, outline = C.divider, error = C.red,
+            surfaceContainer = C.side, surfaceContainerLow = C.side, surfaceContainerHigh = C.side,
+            surfaceContainerHighest = C.rail, outline = C.divider, error = C.red,
+            secondaryContainer = C.selected, onSecondaryContainer = C.white,
         ),
         content = content,
     )
@@ -87,10 +110,14 @@ fun ReaderTheme(content: @Composable () -> Unit) {
 
 // ---------------------------------------------------------------- root
 
+private fun depth(s: String) = when (s) { "chat" -> 1; "search" -> 2; else -> 0 }
+
 @Composable
 fun App() {
-    var screen by rememberSaveable { mutableStateOf("home") }   // home | chat | search | settings
-    var chat by rememberSaveable { mutableStateOf<String?>(null) }
+    // Reopen the chat you were reading when the app was closed.
+    var screen by rememberSaveable { mutableStateOf(if (Store.lastChat != null) "chat" else "home") }
+    var tab by rememberSaveable { mutableStateOf("home") }   // home | media | settings (bottom bar)
+    var chat by rememberSaveable { mutableStateOf(Store.lastChat) }
     var jump by rememberSaveable { mutableStateOf<Long?>(null) }
     var searchFromChat by rememberSaveable { mutableStateOf(false) }
     var importMenu by remember { mutableStateOf(false) }
@@ -105,41 +132,71 @@ fun App() {
     val pickFiles = { files.launch(arrayOf("*/*")) }
     val pickFolder = { folder.launch(null) }
 
+    fun openChat(id: String, at: Long?) { chat = id; jump = at; screen = "chat"; Store.rememberChat(id) }
+    fun closeChat() { screen = tab; Store.rememberChat(null) }
+    fun goTab(t: String) { tab = t; screen = t }
+
     androidx.activity.compose.BackHandler(enabled = screen != "home") {
-        screen = if (screen == "search" && searchFromChat && chat != null) "chat" else "home"
+        when {
+            screen == "search" && searchFromChat && chat != null -> screen = "chat"
+            screen == "search" -> screen = tab
+            screen == "chat" -> closeChat()
+            else -> goTab("home")
+        }
     }
 
-    Box(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
         val needIndex = Store.loaded && Store.indexes.isEmpty() && Store.channels.isEmpty() && !Store.skipIndex
-        if (needIndex) Onboarding(pickIndex, pickFiles)
-        else when (screen) {
-            "chat" -> chat?.let { id ->
-                ChatScreen(
-                    id, jump,
-                    onJumpHandled = { jump = null },
-                    onBack = { screen = "home" },
-                    onSearch = { searchFromChat = true; screen = "search" },
-                )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (needIndex) Onboarding(pickIndex, pickFiles)
+            else androidx.compose.animation.AnimatedContent(
+                targetState = screen,
+                transitionSpec = {
+                    val d = depth(targetState) - depth(initialState)
+                    val spec = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    val fade = androidx.compose.animation.core.tween<Float>(220)
+                    when {
+                        d > 0 -> (androidx.compose.animation.slideInHorizontally(spec) { it } + androidx.compose.animation.fadeIn(fade)) togetherWith
+                            (androidx.compose.animation.slideOutHorizontally(spec) { -it / 4 } + androidx.compose.animation.fadeOut(fade))
+                        d < 0 -> (androidx.compose.animation.slideInHorizontally(spec) { -it / 4 } + androidx.compose.animation.fadeIn(fade)) togetherWith
+                            (androidx.compose.animation.slideOutHorizontally(spec) { it } + androidx.compose.animation.fadeOut(fade))
+                        else -> androidx.compose.animation.fadeIn(fade) togetherWith androidx.compose.animation.fadeOut(fade)
+                    }
+                },
+                label = "screens",
+            ) { s ->
+                when (s) {
+                    "chat" -> chat?.let { id ->
+                        ChatScreen(
+                            id, jump,
+                            onJumpHandled = { jump = null },
+                            onBack = { closeChat() },
+                            onSearch = { searchFromChat = true; screen = "search" },
+                        )
+                    } ?: Box(Modifier.fillMaxSize().background(C.bg))
+                    "search" -> SearchScreen(
+                        scopeId = if (searchFromChat) chat else null,
+                        onBack = { screen = if (searchFromChat && chat != null) "chat" else tab },
+                        onOpen = { ch, id -> openChat(ch, id) },
+                    )
+                    "media" -> MediaScreen(onBack = { goTab("home") }, onOpen = { ch, id -> openChat(ch, id) })
+                    "settings" -> SettingsScreen(onBack = { goTab("home") }, onImport = { importMenu = true }, pickIndex = pickIndex)
+                    else -> Home(
+                        onOpen = { openChat(it, null) },
+                        onSearch = { searchFromChat = false; screen = "search" },
+                        onSettings = { goTab("settings") },
+                        onImport = { importMenu = true },
+                        onAddConvo = { addConvo = true }, onMedia = { goTab("media") }, pickFiles = pickFiles, pickFolder = pickFolder,
+                    )
+                }
             }
-            "search" -> SearchScreen(
-                scopeId = if (searchFromChat) chat else null,
-                onBack = { screen = if (searchFromChat && chat != null) "chat" else "home" },
-                onOpen = { ch, id -> chat = ch; jump = id; screen = "chat" },
-            )
-            "media" -> MediaScreen(
-                onBack = { screen = "home" },
-                onOpen = { ch, id -> chat = ch; jump = id; screen = "chat" },
-            )
-            "settings" -> SettingsScreen(onBack = { screen = "home" }, onImport = { importMenu = true }, pickIndex = pickIndex)
-            else -> Home(
-                onOpen = { chat = it; jump = null; screen = "chat" },
-                onSearch = { searchFromChat = false; screen = "search" },
-                onSettings = { screen = "settings" },
-                onImport = { importMenu = true },
-                onAddConvo = { addConvo = true }, onMedia = { screen = "media" }, pickFiles = pickFiles, pickFolder = pickFolder,
-            )
+            Store.importStatus?.let { ImportOverlay(it) }
         }
-        Store.importStatus?.let { ImportOverlay(it) }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !needIndex && depth(screen) == 0,
+            enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut(),
+        ) { BottomBar(screen) { goTab(it) } }
     }
 
     if (importMenu) {
@@ -168,6 +225,40 @@ fun App() {
             text = { Text(r, color = C.text) },
             confirmButton = { TextButton({ Store.importReport = null }) { Text("OK") } },
         )
+    }
+}
+
+@Composable
+private fun BottomBar(current: String, onPick: (String) -> Unit) {
+    Column(Modifier.background(C.rail)) {
+        HorizontalDivider(color = C.divider.copy(alpha = 0.5f))
+        Row(Modifier.fillMaxWidth().height(60.dp)) {
+            BottomItem("home", "Home", Icons.Filled.Forum, current, onPick)
+            BottomItem("media", "Media", Icons.Filled.PhotoLibrary, current, onPick)
+            BottomItem("settings", "You", null, current, onPick)
+        }
+    }
+}
+
+@Composable
+private fun RowScope.BottomItem(key: String, label: String, icon: ImageVector?, current: String, onPick: (String) -> Unit) {
+    val sel = current == key
+    val tint by androidx.compose.animation.animateColorAsState(if (sel) C.white else C.muted, label = "tint")
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (sel) 1.08f else 1f, label = "scale")
+    Column(
+        Modifier.weight(1f).fillMaxHeight()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onPick(key) },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+            if (icon != null) Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
+            else Box(
+                Modifier.size(26.dp).clip(CircleShape)
+                    .border(2.dp, if (sel) C.white else Color.Transparent, CircleShape)
+            ) { Avatar(Store.name, 26.dp, Store.avatar) }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(label, color = tint, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
@@ -342,7 +433,7 @@ private fun Home(
     val chans = Store.channels
     if (Store.loaded && chans.isEmpty()) { EmptyState(onAddConvo, pickFiles, pickFolder, onSettings); return }
 
-    var guild by rememberSaveable { mutableStateOf<String?>(null) }
+    var guild by rememberSaveable { mutableStateOf(Store.lastGuild) }
     val guilds = remember(chans) { chans.filter { it.kind == "guild" }.groupBy { it.guild ?: "Unknown server" } }
     val names = remember(guilds) { guilds.keys.sortedBy { it.lowercase() } }
     if (guild != null && guild !in guilds) guild = null
@@ -355,12 +446,12 @@ private fun Home(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            RailItem(guild == null, C.blurple, onClick = { guild = null }) {
+            RailItem(guild == null, C.blurple, onClick = { guild = null; Store.rememberGuild(null) }) {
                 Icon(Icons.Filled.Forum, "Direct Messages", tint = Color.White)
             }
             HorizontalDivider(Modifier.width(32.dp).padding(vertical = 2.dp), color = C.divider, thickness = 2.dp)
             names.forEach { g ->
-                RailItem(guild == g, C.forName(g), onClick = { guild = g }) {
+                RailItem(guild == g, C.forName(g), onClick = { guild = g; Store.rememberGuild(g) }) {
                     Text(initials(g), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 }
             }
@@ -373,8 +464,7 @@ private fun Home(
                     guild ?: "Direct Messages", color = C.white, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
-                IconButton(onMedia) { Icon(Icons.Filled.PhotoLibrary, "All attachments", tint = C.muted) }
-                IconButton(onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = C.muted) }
+                IconButton(onAddConvo) { Icon(Icons.Filled.AddComment, "Add conversation", tint = C.muted) }
             }
             Row(
                 Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.rail)
@@ -386,22 +476,24 @@ private fun Home(
                 Text("Search all messages", color = C.muted, fontSize = 14.sp)
             }
             Spacer(Modifier.height(8.dp))
-            val list = if (guild == null) chans.filter { it.kind != "guild" }
-            else guilds[guild].orEmpty().sortedBy { it.name.lowercase() }
-            if (guild == null && list.isEmpty()) {
+          androidx.compose.animation.Crossfade(targetState = guild, animationSpec = androidx.compose.animation.core.tween(200), label = "guild") { g ->
+            val list = if (g == null) chans.filter { it.kind != "guild" }
+            else guilds[g].orEmpty().sortedBy { it.name.lowercase() }
+            if (g == null && list.isEmpty()) {
                 Text("No direct messages. Pick a server on the left.", color = C.muted, modifier = Modifier.padding(16.dp))
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 16.dp)) {
-                if (guild != null) item {
+                if (g != null) item {
                     Text(
                         "TEXT CHANNELS", color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp),
                     )
                 }
                 items(list, key = { it.id }) { c ->
-                    ChannelRow(c, onClick = { onOpen(c.id) }, onLong = { copyId(ctx, c) })
+                    Box(Modifier.animateItem()) { ChannelRow(c, onClick = { onOpen(c.id) }, onLong = { copyId(ctx, c) }) }
                 }
             }
+          }
         }
     }
 }
@@ -424,14 +516,19 @@ private fun initials(s: String): String {
 
 @Composable
 private fun RailItem(selected: Boolean, color: Color, onClick: () -> Unit, content: @Composable () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val corner by androidx.compose.animation.core.animateDpAsState(if (selected || pressed) 16.dp else 24.dp, label = "corner")
+    val pill by androidx.compose.animation.core.animateDpAsState(if (selected) 40.dp else if (pressed) 20.dp else 0.dp, label = "pill")
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.94f else 1f, label = "press")
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        if (selected) Box(
-            Modifier.align(Alignment.CenterStart).width(4.dp).height(40.dp)
+        Box(
+            Modifier.align(Alignment.CenterStart).width(4.dp).height(pill)
                 .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)).background(C.white)
         )
         Box(
-            Modifier.size(48.dp).clip(if (selected) RoundedCornerShape(16.dp) else CircleShape)
-                .background(color).clickable(onClick = onClick),
+            Modifier.size(48.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(corner))
+                .background(color).clickable(interactionSource = src, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) { content() }
     }
@@ -439,8 +536,12 @@ private fun RailItem(selected: Boolean, color: Color, onClick: () -> Unit, conte
 
 @Composable
 private fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
+    val bg by androidx.compose.animation.animateColorAsState(
+        if (Store.lastOpened == c.id) C.selected else Color.Transparent, label = "row",
+    )
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).combinedClickable(onClick = onClick, onLongClick = onLong)
+        Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(8.dp)).background(bg)
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -540,7 +641,10 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
     var editing by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
-    var tab by rememberSaveable(id) { mutableStateOf(0) }  // 0 messages, 1 attachments, 2 spoilers
+    var tab by rememberSaveable(id) { mutableStateOf(Store.tab(id)) }  // 0 messages, 1 attachments, 2 spoilers
+    LaunchedEffect(tab) { Store.saveTab(id, tab) }
+    val scope = rememberCoroutineScope()
+    var sheetFor by remember { mutableStateOf<Msg?>(null) }
     val atts = remember(msgs) { msgs.orEmpty().flatMap { m -> m.attachments.map { AttItem(m, it, id) } } }
     val spoilers = remember(atts) { atts.filter { isSpoiler(it) } }
     fun jumpToMsg(mid: Long) { tab = 0; indexOf[mid]?.let { pendingIndex = it; highlight = mid } }
@@ -561,9 +665,17 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
         val l = msgs ?: return@LaunchedEffect
         if (jumpTo != null) {
             val i = l.indexOfFirst { it.id == jumpTo }
-            if (i >= 0) { state.scrollToItem(i); highlight = jumpTo }
+            if (i >= 0) { tab = 0; state.scrollToItem(i); highlight = jumpTo }
             onJumpHandled()
+        } else Store.pos(id)?.let { (mid, off) ->
+            // back where you left off
+            indexOf[mid]?.let { state.scrollToItem(it, off) }
         }
+    }
+    LaunchedEffect(msgs) {
+        val l = msgs ?: return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+            .collect { (i, off) -> l.getOrNull(i)?.let { Store.savePos(id, it.id, off) } }
     }
     LaunchedEffect(pendingIndex) { pendingIndex?.let { state.scrollToItem(it); pendingIndex = null } }
     LaunchedEffect(highlight, finding) { if (highlight != null && !finding) { delay(2500); highlight = null } }
@@ -608,27 +720,50 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             empty = if (tab == 1) "No attachments in this chat" else "No spoiler attachments in this chat",
             onJump = { jumpToMsg(it.msg.id) },
         ) else when {
-            l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
-            l.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No messages", color = C.muted) }
-            else -> LazyColumn(
-                Modifier.fillMaxSize(), state = state, reverseLayout = true,
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                items(l.size, key = { l[it].id }) { i ->
-                    val m = l[i]
-                    val older = l.getOrNull(i + 1)
-                    val newDay = older == null || Fmt.day(older.ts) != Fmt.day(m.ts)
-                    val start = newDay || m.ts - older!!.ts > 7 * 60_000
-                    Column {
-                        if (newDay) DateDivider(m.ts)
-                        MessageRow(m, start, highlight == m.id, if (finding) fq else "")
+            l == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
+            l.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No messages", color = C.muted) }
+            else -> Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    Modifier.fillMaxSize(), state = state, reverseLayout = true,
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    items(l.size, key = { l[it].id }) { i ->
+                        val m = l[i]
+                        val older = l.getOrNull(i + 1)
+                        val newDay = older == null || Fmt.day(older.ts) != Fmt.day(m.ts)
+                        val start = newDay || m.ts - older!!.ts > 7 * 60_000
+                        Column {
+                            if (newDay) DateDivider(m.ts)
+                            MessageRow(m, start, highlight == m.id, if (finding) fq else "", onLong = { sheetFor = m })
+                        }
+                    }
+                    item { ChatIntro(ch) }
+                }
+                val away by remember { derivedStateOf { state.firstVisibleItemIndex > 6 } }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = away,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                    enter = androidx.compose.animation.slideInVertically { it * 2 } + androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.slideOutVertically { it * 2 } + androidx.compose.animation.fadeOut(),
+                ) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(C.blurple)
+                            .clickable { scope.launch { if (state.firstVisibleItemIndex > 60) state.scrollToItem(20); state.animateScrollToItem(0) } }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("You're viewing older messages", color = Color.White, fontSize = 13.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Jump to present", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Filled.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
-                item { ChatIntro(ch) }
             }
         }
+        if (l != null && tab == 0 && !finding) Composer(ch)
     }
 
+    sheetFor?.let { m -> MessageSheet(m) { sheetFor = null } }
     if (editing && ch != null) EditChannelDialog(ch) { editing = false; if (Store.channels.none { it.id == id }) onBack() }
     if (showDate) {
         val l = msgs.orEmpty()
@@ -767,6 +902,64 @@ private fun FindBar(q: String, onQ: (String) -> Unit, count: String, onOlder: ()
 }
 
 @Composable
+private fun Composer(ch: Channel?) {
+    val who = when {
+        ch == null -> ""
+        ch.kind == "guild" -> "#${ch.name}"
+        else -> "@${ch.name}"
+    }
+    Row(
+        Modifier.fillMaxWidth().background(C.bg).padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(C.input), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Add, null, tint = C.muted)
+        }
+        Spacer(Modifier.width(8.dp))
+        Row(
+            Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(20.dp)).background(C.input).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Message $who", color = C.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Icon(Icons.Filled.Lock, "Read-only archive", tint = C.muted, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun MessageSheet(m: Msg, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    fun clip(label: String, v: String) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, v))
+        Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+        onDone()
+    }
+    ModalBottomSheet(onDismissRequest = onDone, containerColor = C.side, dragHandle = { BottomSheetDefaults.DragHandle(color = C.muted) }) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Text(Fmt.stamp(m.ts, Store.use24h), color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+            Column(Modifier.clip(RoundedCornerShape(12.dp)).background(C.bg)) {
+                if (m.content.isNotBlank()) SheetItem("Copy Text", Icons.Filled.ContentCopy) { clip("Message", m.content) }
+                if (m.attachments.isNotEmpty()) SheetItem("Copy Attachment Link", Icons.Filled.Link) { clip("Attachment", m.attachments.joinToString("\n")) }
+                SheetItem("Copy Timestamp", Icons.Filled.Schedule) { clip("Time", Fmt.stamp(m.ts, Store.use24h)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetItem(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = C.text)
+        Spacer(Modifier.width(16.dp))
+        Text(label, color = C.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
 private fun ChatIntro(ch: Channel?) {
     if (ch == null) return
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp)) {
@@ -797,13 +990,18 @@ private fun DateDivider(ts: Long) {
 }
 
 @Composable
-private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean, find: String = "") {
+private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean, find: String = "", onLong: () -> Unit = {}) {
     var reveal by remember { mutableStateOf(false) }
     val h24 = Store.use24h
-    val body = remember(m.content, reveal, h24, find) { markMatches(Markdown.render(m.content, reveal, h24), find) }
+    val body = remember(m.content, reveal, h24, find, Store.palette) { markMatches(Markdown.render(m.content, reveal, h24), find) }
     val hasSpoiler = remember(m.content) { m.content.contains("||") }
-    var base = Modifier.fillMaxWidth().background(if (highlighted) Color(0x405865F2) else Color.Transparent)
-    if (hasSpoiler) base = base.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { reveal = !reveal }
+    val hl by androidx.compose.animation.animateColorAsState(
+        if (highlighted) Color(0x405865F2) else Color.Transparent, androidx.compose.animation.core.tween(500), label = "hl",
+    )
+    val base = Modifier.fillMaxWidth().background(hl).combinedClickable(
+        interactionSource = remember { MutableInteractionSource() }, indication = null,
+        onClick = { if (hasSpoiler) reveal = !reveal }, onLongClick = onLong,
+    )
 
     if (Store.compact) {
         Column(base.padding(horizontal = 12.dp, vertical = 2.dp)) {
@@ -979,8 +1177,19 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit, pickIndex: 
     var confirmWipe by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(C.bg)) {
-        TopBar("Settings", onBack = onBack)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+          // Discord-style profile card
+          Box(Modifier.fillMaxWidth().height(150.dp)) {
+            Box(Modifier.fillMaxWidth().height(100.dp).background(C.forName(Store.name)))
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(start = 16.dp).size(88.dp).clip(CircleShape).background(C.bg).padding(6.dp)
+            ) { Avatar(Store.name, 76.dp, Store.avatar) }
+          }
+          Column(Modifier.padding(horizontal = 16.dp)) {
+            Text(Store.name, color = C.white, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("${"%,d".format(Store.channels.sumOf { it.count })} messages archived", color = C.muted, fontSize = 13.sp)
+          }
+          Column(Modifier.padding(16.dp)) {
             Section("PROFILE")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.clickable {
@@ -1039,6 +1248,22 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit, pickIndex: 
             TextButton(pickIndex) { Text("Add user.json") }
 
             Section("APPEARANCE")
+            Text("Theme", color = C.text, modifier = Modifier.padding(bottom = 8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Themes.forEach { p ->
+                    val sel = Store.palette.key == p.key
+                    val ring by androidx.compose.animation.animateColorAsState(if (sel) C.blurple else C.divider, label = "ring")
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.size(52.dp).clip(CircleShape).border(3.dp, ring, CircleShape).padding(5.dp)
+                                .clip(CircleShape).background(p.bg).clickable { Store.updateTheme(p) },
+                            contentAlignment = Alignment.Center,
+                        ) { if (sel) Icon(Icons.Filled.Check, null, tint = if (p.light) Color.Black else Color.White) }
+                        Text(p.label, color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             SwitchRow("24-hour time", Store.use24h) { Store.update24h(it) }
             SwitchRow("Compact message layout", Store.compact) { Store.updateCompact(it) }
 
@@ -1074,6 +1299,7 @@ private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit, pickIndex: 
                 "Reader has no internet permission. Your messages are stored only in this app's private storage.",
                 color = C.muted, fontSize = 12.sp,
             )
+          }
         }
     }
 

@@ -71,8 +71,7 @@ object Markdown {
             "|(https?://[^\\s<>]+[^\\s<>.,:;\"')\\]])"            // 14 url
     )
 
-    private val codeBg = Color(0xFF1E1F22)
-    private val mention = SpanStyle(color = Color(0xFFC9CDFB), background = Color(0x4D5865F2), fontWeight = FontWeight.Medium)
+        private val mention = SpanStyle(color = Color(0xFFC9CDFB), background = Color(0x4D5865F2), fontWeight = FontWeight.Medium)
     private val linkStyle = TextLinkStyles(SpanStyle(color = Color(0xFF00A8FC)))
 
     fun render(text: String, revealSpoilers: Boolean, h24: Boolean): AnnotatedString =
@@ -85,8 +84,8 @@ object Markdown {
             val g = m.groups
             with(b) {
                 when {
-                    g[1] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) { append(g[1]!!.value.trimEnd('\n')) }
-                    g[2] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) { append(g[2]!!.value) }
+                    g[1] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = C.rail)) { append(g[1]!!.value.trimEnd('\n')) }
+                    g[2] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = C.rail)) { append(g[2]!!.value) }
                     g[3] != null -> withStyle(
                         if (reveal) SpanStyle(background = Color(0x33FFFFFF))
                         else SpanStyle(background = Color(0xFF1A1B1E), color = Color(0xFF1A1B1E))
