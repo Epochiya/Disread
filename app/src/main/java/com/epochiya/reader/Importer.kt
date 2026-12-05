@@ -32,6 +32,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     var filesSeen = 0; private set
     var failures = 0; private set
     var usersFound = 0; private set
+    var updated = 0; private set
     var firstError: String? = null; private set
 
     /** Returns (chats, messages) imported. */
@@ -42,7 +43,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             when {
                 lower.endsWith(".zip") -> zip(u)
                 lower.startsWith("index") && lower.endsWith(".json") -> open(u) { readIndex(it, name) }
-                lower == "channel.json" -> {}
+                lower == "channel.json" -> open(u) { readChannel(it, null) }
                 lower == "user.json" -> open(u) { readUser(it) }
                 else -> {
                     val id = "file-" + Integer.toHexString((name + size(u)).hashCode())
@@ -112,11 +113,11 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             safe(d.name) { open(uri(d)) { readUser(it) } }
         }
         val msgFile = kids.firstOrNull { !it.dir && (it.name.equals("messages.json", true) || it.name.equals("messages.csv", true)) }
+        kids.firstOrNull { !it.dir && it.name.equals("channel.json", true) }?.let { d ->
+            safe("$dirName/channel.json") { open(uri(d)) { readChannel(it, if (msgFile != null) dirName.removePrefix("c") else null) } }
+        }
         if (msgFile != null) {
             val id = dirName.removePrefix("c")
-            kids.firstOrNull { !it.dir && it.name.equals("channel.json", true) }?.let { d ->
-                safe("$dirName/channel.json") { open(uri(d)) { readChannel(it, id) } }
-            }
             safe("$dirName/${msgFile.name}") {
                 open(uri(msgFile)) { if (msgFile.name.endsWith(".csv", true)) readCsv(it, id) else readMessages(it, id) }
             }
@@ -320,6 +321,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
 
     private fun finish(): Pair<Int, Int> {
         progress("Organizing chats…")
+        for ((id, m) in metas) if (id !in touched && db.updateMeta(id, m.kind, m.guild, m.name, m.recipients)) updated++
         for (id in touched) {
             val m = metas[id]
             db.finishChannel(id, m?.kind ?: "unknown", m?.guild, m?.name ?: fileNames[id], m?.recipients)

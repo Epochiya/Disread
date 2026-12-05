@@ -170,6 +170,26 @@ fun App() {
         val peekDp = 64.dp
         val span = constraints.maxWidth - with(density) { peekDp.toPx() }
         val f = panel.value
+        val drag = androidx.compose.foundation.gestures.rememberDraggableState { d ->
+            scope.launch { panel.snapTo((panel.value + d / span).coerceIn(-1f, 1f)) }
+        }
+        // Swipe anywhere: right opens the sidebar, left closes it or opens the profile panel.
+        Box(
+            Modifier.fillMaxSize().draggable(
+                drag, androidx.compose.foundation.gestures.Orientation.Horizontal,
+                enabled = chat != null && !searching,
+                onDragStopped = { v ->
+                    val cur = panel.value
+                    val vf = v / span
+                    val target = when {
+                        vf > 1.2f -> if (cur < -0.01f) 0f else 1f
+                        vf < -1.2f -> if (cur > 0.01f) 0f else -1f
+                        else -> listOf(-1f, 0f, 1f).minBy { kotlin.math.abs(it - cur) }
+                    }
+                    settle(target, vf)
+                },
+            )
+        ) {
 
         // Layer 1: sidebar (servers, DMs, Media, You) with the bottom bar.
         if (chat == null || f > 0.001f) Column(Modifier.fillMaxSize()) {
@@ -200,25 +220,9 @@ fun App() {
 
         // Layer 3: the chat panel itself, dragged and flung horizontally.
         if (ch != null) {
-            val drag = androidx.compose.foundation.gestures.rememberDraggableState { d ->
-                scope.launch { panel.snapTo((panel.value + d / span).coerceIn(-1f, 1f)) }
-            }
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { translationX = f * span; shadowElevation = if (f != 0f) 24f else 0f }
-                    .draggable(
-                        drag, androidx.compose.foundation.gestures.Orientation.Horizontal,
-                        onDragStopped = { v ->
-                            val cur = panel.value
-                            val vf = v / span
-                            val target = when {
-                                vf > 1.2f -> if (cur < 0f) 0f else 1f
-                                vf < -1.2f -> if (cur > 0f) 0f else -1f
-                                else -> listOf(-1f, 0f, 1f).minBy { kotlin.math.abs(it - cur) }
-                            }
-                            settle(target, vf)
-                        },
-                    )
             ) {
                 ChatScreen(
                     ch, jump,
@@ -235,6 +239,8 @@ fun App() {
             }
         }
 
+        }
+
         // Search slides over everything, like Discord's search screen.
         androidx.compose.animation.AnimatedVisibility(
             visible = searching,
@@ -245,6 +251,7 @@ fun App() {
                 scopeId = if (searchFromChat) chat else null,
                 onBack = { searching = false },
                 onOpen = { c, id -> openChat(c, id); fromSearch = true },
+                onOpenChat = { c -> openChat(c, null); fromSearch = true },
                 state = search,
             )
         }
@@ -527,22 +534,12 @@ private fun Home(
             }
             Row(
                 Modifier.padding(horizontal = 12.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp)).background(C.rail)
-                    .padding(start = 12.dp, end = 4.dp),
+                    .clickable(onClick = onSearch).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Filled.Search, null, tint = C.muted, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Box(Modifier.weight(1f)) {
-                    if (find.isEmpty()) Text("Find a conversation", color = C.muted, fontSize = 15.sp)
-                    androidx.compose.foundation.text.BasicTextField(
-                        find, { find = it }, singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(color = C.white, fontSize = 15.sp),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(C.blurple),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (find.isNotEmpty()) IconButton({ find = "" }, Modifier.size(32.dp)) { Icon(Icons.Filled.Close, "Clear", tint = C.muted, modifier = Modifier.size(18.dp)) }
-                else IconButton(onSearch, Modifier.size(32.dp)) { Icon(Icons.Filled.ManageSearch, "Search messages", tint = C.muted, modifier = Modifier.size(20.dp)) }
+                Text("Search", color = C.muted, fontSize = 15.sp)
             }
             Spacer(Modifier.height(8.dp))
           if (find.isNotBlank()) {
@@ -591,8 +588,7 @@ private fun copyId(ctx: Context, c: Channel) {
         cm.setPrimaryClip(ClipData.newPlainText("Discord user ID", c.userId))
         Toast.makeText(ctx, "Copied ${c.name}'s user ID", Toast.LENGTH_SHORT).show()
     } else {
-        cm.setPrimaryClip(ClipData.newPlainText("Discord channel ID", c.id))
-        Toast.makeText(ctx, "User ID unknown (import channel.json). Copied channel ID", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, "No user ID for this chat yet. Import its channel.json (Add conversation, or the Messages folder)", Toast.LENGTH_LONG).show()
     }
 }
 
@@ -1359,9 +1355,65 @@ class SearchState {
     }
 }
 
+/** Splits "pizza has:image in:alex before:2024-05" into words and filters. */
+private data class ParsedQuery(val words: String, val filters: SearchFilters, val tokens: List<String>)
+
+private val FILTER_TOKEN = Regex("(has|in|before|after|during):(\"[^\"]*\"?|\\S*)", RegexOption.IGNORE_CASE)
+
+private fun parseDate(s: String, end: Boolean): Long? {
+    val z = ZoneId.systemDefault()
+    return try {
+        val parts = s.split('-')
+        val d = when (parts.size) {
+            1 -> java.time.LocalDate.of(parts[0].toInt(), 1, 1).let { if (end) it.plusYears(1) else it }
+            2 -> java.time.LocalDate.of(parts[0].toInt(), parts[1].toInt(), 1).let { if (end) it.plusMonths(1) else it }
+            else -> java.time.LocalDate.parse(s).let { if (end) it.plusDays(1) else it }
+        }
+        d.atStartOfDay(z).toInstant().toEpochMilli()
+    } catch (e: Exception) { null }
+}
+
+private fun parseQuery(q: String, chans: List<Channel>): ParsedQuery {
+    var inIds: List<String>? = null
+    val has = HashSet<String>()
+    var after: Long? = null; var before: Long? = null
+    val tokens = ArrayList<String>()
+    for (m in FILTER_TOKEN.findAll(q)) {
+        val key = m.groupValues[1].lowercase(); val v = m.groupValues[2].trim('"')
+        if (v.isEmpty()) continue
+        tokens += m.value
+        when (key) {
+            "has" -> has += v.lowercase()
+            "in" -> {
+                val n = v.lowercase().removePrefix("#").removePrefix("@")
+                val ids = chans.filter { it.name.lowercase().contains(n) || it.username?.lowercase()?.contains(n) == true }.map { it.id }
+                inIds = (inIds.orEmpty() + ids).distinct()
+            }
+            "before" -> before = parseDate(v, false)
+            "after" -> after = parseDate(v, true)
+            "during" -> { after = parseDate(v, false); before = parseDate(v, true) }
+        }
+    }
+    val words = FILTER_TOKEN.replace(q, " ").trim()
+    return ParsedQuery(words, SearchFilters(inIds, has, after, before), tokens)
+}
+
+private val SEARCH_OPTIONS = listOf(
+    "in:" to "in a chat or channel",
+    "has:" to "link, image, video, file, sound or spoiler",
+    "before:" to "a date, like 2024-05-01",
+    "during:" to "a day, month or year",
+    "after:" to "a date",
+)
+private val HAS_VALUES = listOf("link", "image", "video", "file", "sound", "spoiler")
+
 @Composable
-private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, Long) -> Unit, state: SearchState) {
-    var q by remember { mutableStateOf(state.q) }
+private fun SearchScreen(
+    scopeId: String?, onBack: () -> Unit, onOpen: (String, Long) -> Unit, state: SearchState,
+    onOpenChat: (String) -> Unit = {},
+) {
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(state.q, androidx.compose.ui.text.TextRange(state.q.length))) }
+    val q = field.text
     var thisChat by remember { mutableStateOf(state.thisChat ?: (scopeId != null)) }
     var anyWord by remember { mutableStateOf(state.anyWord) }
     LaunchedEffect(q, thisChat, anyWord) { state.q = q; state.thisChat = thisChat; state.anyWord = anyWord }
@@ -1374,68 +1426,166 @@ private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, 
             .collect { (i, o) -> state.index = i; state.offset = o }
     }
     var results by remember { mutableStateOf<List<Hit>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    val names = remember(Store.channels) { Store.channels.associateBy { it.id } }
+    var busy by remember { mutableStateOf(false) }
+    val chans = Store.channels
+    val names = remember(chans) { chans.associateBy { it.id } }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (q.isEmpty()) focus.requestFocus() }
-    LaunchedEffect(q, thisChat, anyWord) {
-        if (q.isBlank()) { results = emptyList(); restored = true; return@LaunchedEffect }
+    val parsed = remember(q, chans) { parseQuery(q, chans) }
+
+    LaunchedEffect(parsed, thisChat, anyWord) {
+        if (parsed.words.isBlank() && parsed.filters.isEmpty()) { results = emptyList(); restored = true; return@LaunchedEffect }
         if (restored) delay(250)
-        searching = true
-        results = withContext(Dispatchers.IO) { Store.db.search(q, if (thisChat) scopeId else null, anyWord) }
+        busy = true
+        results = withContext(Dispatchers.IO) { Store.db.search(parsed.words, if (thisChat) scopeId else null, anyWord, parsed.filters) }
         if (!restored) { list.scrollToItem(restoreAt.first, restoreAt.second); restored = true }
-        searching = false
+        busy = false
+    }
+
+    // What the last (unfinished) word is, for suggestions.
+    val last = q.substringAfterLast(' ')
+    fun replaceLast(with: String) {
+        val head = q.dropLast(last.length)
+        val t = head + with
+        field = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(t.length))
+    }
+    val people = remember(parsed.words, chans) {
+        val w = parsed.words.trim().lowercase().removePrefix("@")
+        if (w.length < 1) emptyList() else chans.filter {
+            it.name.lowercase().contains(w) || it.username?.lowercase()?.contains(w) == true || it.userId == w
+        }.take(4)
     }
 
     Column(Modifier.fillMaxSize().background(C.bg)) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = C.muted) }
-            TextField(
-                q, { q = it },
-                modifier = Modifier.weight(1f).focusRequester(focus),
-                placeholder = { Text("Search") },
-                singleLine = true,
-                shape = RoundedCornerShape(8.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = C.rail, unfocusedContainerColor = C.rail,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                ),
-                trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Clear", tint = C.muted) } },
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        if (scopeId != null) Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(thisChat, { thisChat = true }, label = { Text("This chat") })
-            FilterChip(!thisChat, { thisChat = false }, label = { Text("All chats") })
-        }
-        MatchModeChips(anyWord, { anyWord = it }, Modifier.padding(horizontal = 12.dp))
-        if (q.isNotBlank() && !searching) Text(
-            if (results.size >= 500) "500+ results" else "${results.size} results",
-            color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
-            items(results, key = { it.id }) { h ->
-                val c = names[h.channel]
-                Column(
-                    Modifier.fillMaxWidth().clickable { onOpen(h.channel, h.id) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Row {
-                        Text(
-                            (if (c?.kind == "guild") "#" else "@") + (c?.name ?: "?") + (c?.guild?.let { " · $it" } ?: ""),
-                            color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                        )
-                        Text(Fmt.stamp(h.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
-                    }
-                    Text(
-                        markMatches(Markdown.render(h.content, true, Store.use24h), q), color = C.text, fontSize = 15.sp,
-                        maxLines = 4, overflow = TextOverflow.Ellipsis,
+            Row(
+                Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(20.dp)).background(C.rail).padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    if (q.isEmpty()) Text(if (thisChat && scopeId != null) "Search this chat" else "Search", color = C.muted, fontSize = 15.sp)
+                    androidx.compose.foundation.text.BasicTextField(
+                        field, { field = it }, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = C.white, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(C.blurple),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
                 }
-                HorizontalDivider(color = C.divider.copy(alpha = 0.4f))
+                if (q.isNotEmpty()) IconButton({ field = androidx.compose.ui.text.input.TextFieldValue("") }, Modifier.size(32.dp)) {
+                    Icon(Icons.Filled.Close, "Clear", tint = C.muted, modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (scopeId != null) {
+                FilterChip(thisChat, { thisChat = true }, label = { Text("This chat") })
+                FilterChip(!thisChat, { thisChat = false }, label = { Text("All chats") })
+            }
+            FilterChip(anyWord, { anyWord = !anyWord }, label = { Text("Any word") })
+        }
+        parsed.tokens.takeIf { it.isNotEmpty() }?.let { toks ->
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                toks.forEach { t ->
+                    Text(
+                        t, color = C.white, fontSize = 12.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(C.blurple.copy(alpha = 0.35f)).padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
         }
+
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
+            // Suggestions, like Discord's search popout.
+            val lastLower = last.lowercase()
+            when {
+                lastLower.startsWith("has:") -> {
+                    item { SearchHeader("HAS") }
+                    items(HAS_VALUES.filter { it.startsWith(lastLower.removePrefix("has:")) }, key = { "has$it" }) { v ->
+                        SuggestRow("has:", v) { replaceLast("has:$v ") }
+                    }
+                }
+                lastLower.startsWith("in:") -> {
+                    val n = lastLower.removePrefix("in:").removePrefix("#").removePrefix("@")
+                    item { SearchHeader("IN") }
+                    items(chans.filter { it.name.lowercase().contains(n) }.take(8), key = { "in" + it.id }) { c ->
+                        val v = if (c.name.contains(' ')) "\"${c.name}\"" else c.name
+                        SuggestRow("in:", (if (c.kind == "guild") "#" else "@") + c.name) { replaceLast("in:$v ") }
+                    }
+                }
+                q.isBlank() || last.isEmpty() && parsed.words.isBlank() -> {
+                    item { SearchHeader("SEARCH OPTIONS") }
+                    items(SEARCH_OPTIONS, key = { it.first }) { (k, hint) -> SuggestRow(k, hint) { replaceLast(k) } }
+                }
+            }
+            if (people.isNotEmpty() && !lastLower.contains(':')) {
+                item { SearchHeader("CONVERSATIONS") }
+                items(people, key = { "p" + it.id }) { c ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpenChat(c.id) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (c.kind == "guild") Text("#", color = C.muted, fontSize = 20.sp, modifier = Modifier.width(32.dp), textAlign = TextAlign.Center)
+                        else Avatar(c.name, 32.dp)
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(c.name, color = C.white, fontWeight = FontWeight.SemiBold)
+                            (c.username ?: c.guild)?.let { Text(it, color = C.muted, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+            if (q.isNotBlank() && (parsed.words.isNotBlank() || !parsed.filters.isEmpty())) {
+                item {
+                    SearchHeader(
+                        if (busy) "SEARCHING…" else if (results.size >= 500) "500+ RESULTS" else "${results.size} RESULTS"
+                    )
+                }
+                items(results, key = { it.id }) { h ->
+                    val c = names[h.channel]
+                    Column(
+                        Modifier.fillMaxWidth().clickable { onOpen(h.channel, h.id) }.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                (if (c?.kind == "guild") "#" else "@") + (c?.name ?: "?"),
+                                color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(Modifier.padding(top = 6.dp)) {
+                            Avatar(Store.name, 36.dp, Store.avatar)
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(Store.name, color = C.white, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(Fmt.stamp(h.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
+                                }
+                                Text(
+                                    markMatches(Markdown.render(h.content.ifBlank { "Attachment" }, true, Store.use24h), parsed.words),
+                                    color = C.text, fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = C.divider.copy(alpha = 0.4f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchHeader(t: String) {
+    Text(t, color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp))
+}
+
+@Composable
+private fun SuggestRow(key: String, hint: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(key, color = C.white, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(hint, color = C.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

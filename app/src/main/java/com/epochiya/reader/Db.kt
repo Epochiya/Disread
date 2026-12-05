@@ -9,6 +9,7 @@ data class Channel(
     val id: String, val name: String, val kind: String, val guild: String?,
     val count: Int, val first: Long, val last: Long,
     val userId: String? = null, val username: String? = null, val preview: String? = null,
+    val renamed: Boolean = false,
 )
 
 data class User(val id: String, val username: String?, val global: String?, val nick: String?)
@@ -18,6 +19,10 @@ data class AttItem(val msg: Msg, val url: String, val channel: String)
 data class IndexFile(val id: Long, val label: String, val count: Int)
 
 data class Msg(val id: Long, val ts: Long, val content: String, val attachments: List<String>)
+
+data class SearchFilters(
+    val inIds: List<String>? = null, val has: Set<String> = emptySet(), val after: Long? = null, val before: Long? = null,
+) { fun isEmpty() = inIds == null && has.isEmpty() && after == null && before == null }
 
 data class Hit(val id: Long, val channel: String, val ts: Long, val content: String)
 
@@ -62,11 +67,15 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
         ).use { c ->
             fun s(i: Int) = if (c.isNull(i)) null else c.getString(i)
             val users = users()
-            val self = meta("self")
+            val rows = ArrayList<Pair<Channel, String?>>()
             while (c.moveToNext()) {
                 val ch = resolve(c.getString(0), c.getString(1), s(2), s(3), s(4), s(8), c.getInt(5), c.getLong(6), c.getLong(7))
-                out += withUser(ch, s(9), s(4), users, self).copy(preview = s(10)?.take(200))
+                rows += ch.copy(preview = s(10)?.take(200)) to s(9)
             }
+            // Your own id is in every DM; without user.json, it's the recipient seen in the most chats.
+            val self = meta("self") ?: rows.flatMap { it.second?.split(',').orEmpty() }.filter { it.isNotBlank() }
+                .groupingBy { it }.eachCount().filter { it.value > 1 }.maxByOrNull { it.value }?.key
+            for ((ch, rec) in rows) out += withUser(ch, rec, null, users, self)
         }
         return out
     }
@@ -86,16 +95,16 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
             else -> label ?: chname
         } ?: (if (kind == "dm") "Unknown user" else "Unknown channel") + " · " + id.takeLast(4)
         val guild = if (kind == "guild") guild0 ?: label?.substringAfter(" in ", "")?.ifBlank { null } ?: "Unknown server" else null
-        return Channel(id, name, kind, guild, n, a, b)
+        return Channel(id, name, kind, guild, n, a, b, renamed = custom != null)
     }
 
     private fun withUser(ch: Channel, recipients: String?, custom: String?, users: Map<String, User>, self: String?): Channel {
         if (ch.kind != "dm" || recipients.isNullOrBlank()) return ch
-        val ids = recipients.split(',').filter { it.isNotBlank() && it != self }
+        val ids = recipients.split(',').map { it.trim() }.filter { it.isNotBlank() && it != self && it != ch.id }
         val other = ids.firstOrNull { it in users } ?: ids.firstOrNull() ?: return ch
         val u = users[other]
         val fromIndex = ch.name.takeUnless { it.startsWith("Unknown user") }
-        val display = custom ?: u?.nick ?: u?.global ?: fromIndex ?: u?.username ?: ch.name
+        val display = if (ch.renamed) ch.name else u?.nick ?: u?.global ?: fromIndex ?: u?.username ?: ch.name
         val username = u?.username ?: fromIndex
         return ch.copy(name = display, userId = other, username = username?.takeIf { it != display })
     }
@@ -177,16 +186,37 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
         return out
     }
 
-    fun search(query: String, channel: String?, any: Boolean = false): List<Hit> {
+    /** Discord-style search: words plus in:, has:, before:, after:, during: filters. */
+    fun search(query: String, channel: String?, any: Boolean = false, f: SearchFilters = SearchFilters()): List<Hit> {
         val words = query.split(Regex("\\s+")).map { it.replace("\"", "") }.filter { it.isNotBlank() }
-        if (words.isEmpty()) return emptyList()
-        val match = words.joinToString(if (any) " OR " else " ") { "\"$it*\"" }
-        val sql = "SELECT m.id, m.channel, m.ts, m.content FROM fts JOIN messages m ON m.id = fts.docid WHERE fts MATCH ?" +
-            (if (channel != null) " AND m.channel = ?" else "") + " ORDER BY m.ts DESC LIMIT 500"
-        val args = if (channel != null) arrayOf(match, channel) else arrayOf(match)
+        if (words.isEmpty() && f.isEmpty()) return emptyList()
+        val sql = StringBuilder("SELECT m.id, m.channel, m.ts, m.content FROM messages m")
+        val where = ArrayList<String>()
+        val args = ArrayList<String>()
+        if (words.isNotEmpty()) {
+            sql.append(" JOIN fts ON fts.docid = m.id")
+            where += "fts MATCH ?"; args += words.joinToString(if (any) " OR " else " ") { "\"$it*\"" }
+        }
+        if (channel != null) { where += "m.channel = ?"; args += channel }
+        f.inIds?.let { ids ->
+            if (ids.isEmpty()) return emptyList()
+            where += "m.channel IN (${ids.joinToString(",") { "?" }})"; args += ids
+        }
+        for (h in f.has) where += when (h) {
+            "link" -> "(m.content LIKE '%http://%' OR m.content LIKE '%https://%')"
+            "image" -> "(" + listOf("png", "jpg", "jpeg", "gif", "webp", "heic").joinToString(" OR ") { "lower(m.attachments) LIKE '%.$it%'" } + ")"
+            "video" -> "(" + listOf("mp4", "mov", "webm", "mkv").joinToString(" OR ") { "lower(m.attachments) LIKE '%.$it%'" } + ")"
+            "sound" -> "(" + listOf("mp3", "ogg", "wav", "m4a").joinToString(" OR ") { "lower(m.attachments) LIKE '%.$it%'" } + ")"
+            "spoiler" -> "(m.attachments LIKE '%SPOILER%' OR m.content LIKE '%||%')"
+            else -> "m.attachments != ''"   // file / attachment
+        }
+        f.after?.let { where += "m.ts >= ?"; args += it.toString() }
+        f.before?.let { where += "m.ts < ?"; args += it.toString() }
+        if (where.isNotEmpty()) sql.append(" WHERE ").append(where.joinToString(" AND "))
+        sql.append(" ORDER BY m.ts DESC, m.id DESC LIMIT 500")
         val out = ArrayList<Hit>()
         try {
-            readableDatabase.rawQuery(sql, args).use { c ->
+            readableDatabase.rawQuery(sql.toString(), args.toTypedArray()).use { c ->
                 while (c.moveToNext()) out += Hit(c.getLong(0), c.getString(1), c.getLong(2), c.getString(3))
             }
         } catch (e: Exception) { /* malformed query: no results */ }
@@ -219,6 +249,12 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
             }
             w.insertWithOnConflict("channels", null, v, SQLiteDatabase.CONFLICT_REPLACE)
         }
+    }
+
+    /** Updates a chat's details from a channel.json read on its own (keeps messages). */
+    fun updateMeta(id: String, kind: String, guild: String?, chname: String?, recipients: String?): Boolean {
+        val v = ContentValues().apply { put("kind", kind); put("guild", guild); put("chname", chname); put("recipients", recipients) }
+        return writableDatabase.update("channels", v, "id=?", arrayOf(id)) > 0
     }
 
     fun rename(id: String, name: String) {

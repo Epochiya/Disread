@@ -228,7 +228,8 @@ object Store {
             reload()
             val i = imp!!
             val problems = if (i.failures > 0) "\n\n${i.failures} file(s) couldn't be read. First problem:\n${i.firstError}" else ""
-            if (chats == 0 && i.usersFound > 0 && i.failures == 0) toast("Loaded names for ${i.usersFound} friends")
+            if (chats == 0 && i.updated > 0 && i.failures == 0) toast("Updated ${i.updated} chat(s) from channel.json")
+            else if (chats == 0 && i.usersFound > 0 && i.failures == 0) toast("Loaded names for ${i.usersFound} friends")
             else if (chats == 0 || i.failures > 0) importReport =
                 (if (chats == 0) "No messages were imported." else "Imported ${"%,d".format(msgs)} messages in $chats chats.") +
                 "\n\nLooked through ${i.foldersSeen} folder(s) and ${i.filesSeen} file(s). " +
