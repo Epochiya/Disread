@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun Group(title: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
     if (title != null) Text(title, color = C.muted, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp, top = 20.dp, bottom = 8.dp))
+    else Spacer(Modifier.height(20.dp))
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.side)) { content() }
     if (footer != null) Text(footer, color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 8.dp, end = 4.dp))
 }
