@@ -27,6 +27,7 @@ object Store {
 
     var channels by mutableStateOf<List<Channel>>(emptyList())
     var importStatus by mutableStateOf<String?>(null)
+    var viewing by mutableStateOf<Uri?>(null)
     var loaded by mutableStateOf(false)
     var indexes by mutableStateOf<List<IndexFile>>(emptyList())
     var skipIndex by mutableStateOf(false); private set

@@ -43,6 +43,19 @@ object Fmt {
         }
     }
 
+    /** Discord's DM list style: 5m, 3h, 2d, 4w, 6mo, 2y. */
+    fun ago(ts: Long): String {
+        val m = (System.currentTimeMillis() - ts) / 60_000
+        return when {
+            m < 60 -> "${m.coerceAtLeast(1)}m"
+            m < 60 * 24 -> "${m / 60}h"
+            m < 60 * 24 * 7 -> "${m / (60 * 24)}d"
+            m < 60 * 24 * 30 -> "${m / (60 * 24 * 7)}w"
+            m < 60 * 24 * 365 -> "${m / (60 * 24 * 30)}mo"
+            else -> "${m / (60 * 24 * 365)}y"
+        }
+    }
+
     fun range(c: Channel): String =
         if (day(c.first) == day(c.last)) short(c.first) else "${short(c.first)} – ${short(c.last)}"
 

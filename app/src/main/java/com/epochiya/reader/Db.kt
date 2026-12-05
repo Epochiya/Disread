@@ -8,7 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 data class Channel(
     val id: String, val name: String, val kind: String, val guild: String?,
     val count: Int, val first: Long, val last: Long,
-    val userId: String? = null, val username: String? = null,
+    val userId: String? = null, val username: String? = null, val preview: String? = null,
 )
 
 data class User(val id: String, val username: String?, val global: String?, val nick: String?)
@@ -55,7 +55,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 3) {
         val out = ArrayList<Channel>()
         readableDatabase.rawQuery(
             // prefer a real name over "Unknown Participant" when several indexes know the same id
-            "SELECT c.id, c.kind, c.guild, c.chname, c.custom, c.count, c.first, c.last, n.label, c.recipients FROM channels c " +
+            "SELECT c.id, c.kind, c.guild, c.chname, c.custom, c.count, c.first, c.last, n.label, c.recipients, " +
+                "(SELECT content FROM messages m WHERE m.channel = c.id ORDER BY m.ts DESC, m.id DESC LIMIT 1) FROM channels c " +
                 "LEFT JOIN (SELECT id, NULLIF(MAX(CASE WHEN label LIKE '%Unknown Participant%' OR label = 'None' THEN '' ELSE label END), '') AS label " +
                 "FROM names GROUP BY id) n ON n.id = c.id ORDER BY c.last DESC", null,
         ).use { c ->
@@ -64,7 +65,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 3) {
             val self = meta("self")
             while (c.moveToNext()) {
                 val ch = resolve(c.getString(0), c.getString(1), s(2), s(3), s(4), s(8), c.getInt(5), c.getLong(6), c.getLong(7))
-                out += withUser(ch, s(9), s(4), users, self)
+                out += withUser(ch, s(9), s(4), users, self).copy(preview = s(10)?.take(200))
             }
         }
         return out
