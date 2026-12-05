@@ -28,6 +28,7 @@ object Store {
     var channels by mutableStateOf<List<Channel>>(emptyList())
     var importStatus by mutableStateOf<String?>(null)
     var viewing by mutableStateOf<Uri?>(null)
+    var showSwitcher by mutableStateOf(false)
     var loaded by mutableStateOf(false)
     var indexes by mutableStateOf<List<IndexFile>>(emptyList())
     var skipIndex by mutableStateOf(false); private set
@@ -44,22 +45,52 @@ object Store {
     var photos by mutableStateOf<Map<String, Uri>>(emptyMap()); private set
     var photosIndexing by mutableStateOf(false); private set
 
-    private val avatarFile get() = File(app.filesDir, "avatar.png")
+    // ---- profiles: each has its own database, indexes, name, avatar and place ----
+    data class Profile(val id: String, val label: String)
+    private lateinit var global: SharedPreferences
+    var profiles by mutableStateOf<List<Profile>>(emptyList()); private set
+    var profileId by mutableStateOf("default"); private set
+
+    private fun suffix(id: String) = if (id == "default") "" else "_$id"
+    private val avatarFile get() = File(app.filesDir, "avatar${suffix(profileId)}.png")
 
     fun init(ctx: Context) {
         if (::db.isInitialized) return
         app = ctx.applicationContext
-        db = Db(app)
-        prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        global = app.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val old = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        // appearance is shared by all profiles
+        use24h = global.getBoolean("24h", old.getBoolean("24h", false))
+        compact = global.getBoolean("compact", old.getBoolean("compact", false))
+        palette = Themes.firstOrNull { it.key == global.getString("theme", old.getString("theme", "dark")) } ?: Themes[0]
+        profiles = readProfiles()
+        openProfile(global.getString("current", "default") ?: "default")
+    }
+
+    private fun readProfiles(): List<Profile> {
+        val raw = global.getString("profiles", null) ?: return listOf(Profile("default", "Main"))
+        return raw.split('\n').mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { Profile(it[0], it[1]) } }
+            .ifEmpty { listOf(Profile("default", "Main")) }
+    }
+
+    private fun saveProfiles() {
+        global.edit().putString("profiles", profiles.joinToString("\n") { "${it.id}\t${it.label.replace('\t', ' ').replace('\n', ' ')}" }).apply()
+    }
+
+    private fun openProfile(id: String) {
+        if (::db.isInitialized) db.close()
+        profileId = if (profiles.any { it.id == id }) id else "default"
+        global.edit().putString("current", profileId).apply()
+        db = Db(app, "reader${suffix(profileId)}.db")
+        prefs = app.getSharedPreferences("settings${suffix(profileId)}", Context.MODE_PRIVATE)
         name = prefs.getString("name", "You") ?: "You"
-        use24h = prefs.getBoolean("24h", false)
-        compact = prefs.getBoolean("compact", false)
         photoTree = prefs.getString("photoTree", null)
         skipIndex = prefs.getBoolean("skipIndex", false)
-        palette = Themes.firstOrNull { it.key == prefs.getString("theme", "dark") } ?: Themes[0]
         lastChat = prefs.getString("lastChat", null)
         lastOpened = lastChat
         lastGuild = prefs.getString("lastGuild", null)
+        channels = emptyList(); indexes = emptyList(); friends = 0; photos = emptyMap(); avatar = null
+        loaded = false
         scope.launch {
             avatar = withContext(Dispatchers.IO) { Images.decodeFile(avatarFile) }
             reload()
@@ -68,6 +99,32 @@ object Store {
         }
     }
 
+    fun switchProfile(id: String) { if (id != profileId && importStatus == null) openProfile(id) }
+
+    fun addProfile(label: String) {
+        val id = System.currentTimeMillis().toString(36)
+        profiles = profiles + Profile(id, label.ifBlank { "Profile ${profiles.size + 1}" })
+        saveProfiles()
+        switchProfile(id)
+    }
+
+    fun renameProfile(id: String, label: String) {
+        profiles = profiles.map { if (it.id == id) it.copy(label = label) else it }; saveProfiles()
+    }
+
+    fun deleteProfile(id: String) {
+        if (id == "default" || id == profileId) return
+        profiles = profiles.filter { it.id != id }; saveProfiles()
+        app.deleteDatabase("reader${suffix(id)}.db")
+        app.getSharedPreferences("settings${suffix(id)}", Context.MODE_PRIVATE).edit().clear().apply()
+        File(app.filesDir, "avatar${suffix(id)}.png").delete()
+    }
+
+    /** Display name + avatar for a profile, for the switcher. */
+    fun profileName(id: String): String =
+        app.getSharedPreferences("settings${suffix(id)}", Context.MODE_PRIVATE).getString("name", "You") ?: "You"
+    fun profileAvatar(id: String): ImageBitmap? = Images.decodeFile(File(app.filesDir, "avatar${suffix(id)}.png"))
+
     suspend fun reload() {
         channels = withContext(Dispatchers.IO) { db.channels() }
         indexes = withContext(Dispatchers.IO) { db.indexes() }
@@ -75,8 +132,8 @@ object Store {
     }
 
     fun updateName(v: String) { name = v; prefs.edit().putString("name", v).apply() }
-    fun update24h(v: Boolean) { use24h = v; prefs.edit().putBoolean("24h", v).apply() }
-    fun updateTheme(p: Palette) { palette = p; prefs.edit().putString("theme", p.key).apply() }
+    fun update24h(v: Boolean) { use24h = v; global.edit().putBoolean("24h", v).apply() }
+    fun updateTheme(p: Palette) { palette = p; global.edit().putString("theme", p.key).apply() }
     var lastOpened by mutableStateOf<String?>(null)
     fun rememberChat(id: String?) {
         if (id != null) lastOpened = id
@@ -91,7 +148,7 @@ object Store {
     fun saveTab(chat: String, tab: Int) { prefs.edit().putInt("tab_$chat", tab).apply() }
     fun tab(chat: String) = prefs.getInt("tab_$chat", 0)
 
-    fun updateCompact(v: Boolean) { compact = v; prefs.edit().putBoolean("compact", v).apply() }
+    fun updateCompact(v: Boolean) { compact = v; global.edit().putBoolean("compact", v).apply() }
 
     fun updateAvatar(uri: Uri?) = scope.launch {
         if (uri == null) { avatarFile.delete(); avatar = null; return@launch }

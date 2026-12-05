@@ -161,7 +161,11 @@ fun App() {
 
     val needIndex = Store.loaded && Store.indexes.isEmpty() && Store.channels.isEmpty() && !Store.skipIndex
     BoxWithConstraints(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
-        if (needIndex) { Onboarding(pickIndex, pickFiles); return@BoxWithConstraints }
+        if (needIndex) {
+            Onboarding(pickIndex, pickFiles)
+            if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
+            return@BoxWithConstraints
+        }
         val density = androidx.compose.ui.platform.LocalDensity.current
         val peekDp = 64.dp
         val span = constraints.maxWidth - with(density) { peekDp.toPx() }
@@ -246,6 +250,7 @@ fun App() {
         }
         Store.importStatus?.let { ImportOverlay(it) }
         Store.viewing?.let { ImageViewer(it) { Store.viewing = null } }
+        if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
     }
 
     if (importMenu) {
@@ -284,19 +289,22 @@ private fun BottomBar(current: String, onPick: (String) -> Unit) {
         Row(Modifier.fillMaxWidth().height(60.dp)) {
             BottomItem("home", "Home", Icons.Filled.Forum, current, onPick)
             BottomItem("media", "Media", Icons.Filled.PhotoLibrary, current, onPick)
-            BottomItem("settings", "You", null, current, onPick)
+            BottomItem("settings", "You", null, current, onPick, onLong = { Store.showSwitcher = true })
         }
     }
 }
 
 @Composable
-private fun RowScope.BottomItem(key: String, label: String, icon: ImageVector?, current: String, onPick: (String) -> Unit) {
+private fun RowScope.BottomItem(key: String, label: String, icon: ImageVector?, current: String, onPick: (String) -> Unit, onLong: (() -> Unit)? = null) {
     val sel = current == key
     val tint by androidx.compose.animation.animateColorAsState(if (sel) C.white else C.muted, label = "tint")
     val scale by androidx.compose.animation.core.animateFloatAsState(if (sel) 1.08f else 1f, label = "scale")
     Column(
         Modifier.weight(1f).fillMaxHeight()
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onPick(key) },
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null,
+                onClick = { onPick(key) }, onLongClick = onLong,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
         Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
@@ -335,6 +343,7 @@ private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit) {
         BigButton("I have the whole ZIP instead", Icons.Filled.Description, color = C.side, onClick = pickFiles)
         Spacer(Modifier.height(16.dp))
         TextButton({ Store.skipIndexStep() }) { Text("Skip for now", color = C.muted) }
+        if (Store.profiles.size > 1) TextButton({ Store.showSwitcher = true }) { Text("Switch profile", color = C.muted) }
     }
 }
 
@@ -1080,6 +1089,73 @@ private fun ImageViewer(uri: Uri, onDismiss: () -> Unit) {
     }
 }
 
+/** Discord-style account switcher, one entry per profile (separate data and settings). */
+@Composable
+private fun ProfileSwitcher(onDone: () -> Unit) {
+    var adding by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var removing by remember { mutableStateOf<Store.Profile?>(null) }
+    ModalBottomSheet(onDismissRequest = onDone, containerColor = C.side, dragHandle = { BottomSheetDefaults.DragHandle(color = C.muted) }) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
+            Text("Switch Profiles", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Text(
+                "Each profile keeps its own index, conversations and name.", color = C.muted, fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 16.dp),
+            )
+            Column(Modifier.clip(RoundedCornerShape(12.dp)).background(C.bg)) {
+                Store.profiles.forEachIndexed { i, p ->
+                    if (i > 0) HorizontalDivider(color = C.divider.copy(alpha = 0.5f), modifier = Modifier.padding(start = 68.dp))
+                    val current = p.id == Store.profileId
+                    val img = remember(p.id, Store.avatar) { if (current) Store.avatar else Store.profileAvatar(p.id) }
+                    val display = remember(p.id, Store.name) { if (current) Store.name else Store.profileName(p.id) }
+                    Row(
+                        Modifier.fillMaxWidth().combinedClickable(
+                            onClick = { Store.switchProfile(p.id); onDone() },
+                            onLongClick = { if (!current && p.id != "default") removing = p },
+                        ).padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Avatar(display, 40.dp, img)
+                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            Text(p.label, color = C.white, fontWeight = FontWeight.SemiBold)
+                            Text(display, color = C.muted, fontSize = 13.sp)
+                        }
+                        if (current) Box(Modifier.size(24.dp).clip(CircleShape).background(C.blurple), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        } else Box(Modifier.size(24.dp).clip(CircleShape).border(2.dp, C.muted, CircleShape))
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (adding) {
+                OutlinedTextField(newName, { newName = it }, label = { Text("Profile name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton({ adding = false }) { Text("Cancel") }
+                    TextButton({ Store.addProfile(newName.trim()); onDone() }) { Text("Create") }
+                }
+            } else Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.bg).clickable { adding = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.PersonAdd, null, tint = C.text)
+                Spacer(Modifier.width(16.dp))
+                Text("Add a Profile", color = C.text, fontWeight = FontWeight.Medium)
+            }
+            Text("Long-press a profile to remove it.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+        }
+    }
+    removing?.let { p ->
+        AlertDialog(
+            onDismissRequest = { removing = null }, containerColor = C.bg,
+            title = { Text("Remove ${p.label}?", color = C.white) },
+            text = { Text("Its imported chats and settings are deleted from this phone.", color = C.text) },
+            confirmButton = { TextButton({ Store.deleteProfile(p.id); removing = null }) { Text("Remove", color = C.red) } },
+            dismissButton = { TextButton({ removing = null }) { Text("Cancel") } },
+        )
+    }
+}
+
 @Composable
 private fun Composer(ch: Channel?) {
     val who = when {
@@ -1396,6 +1472,19 @@ private fun SettingsScreen(onBack: (() -> Unit)?, onImport: () -> Unit, pickInde
             Text("${"%,d".format(Store.channels.sumOf { it.count })} messages archived", color = C.muted, fontSize = 13.sp)
           }
           Column(Modifier.padding(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.bg).clickable { Store.showSwitcher = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.SwitchAccount, null, tint = C.text)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Switch Profiles", color = C.text, fontWeight = FontWeight.Medium)
+                    Text(Store.profiles.firstOrNull { it.id == Store.profileId }?.label ?: "", color = C.muted, fontSize = 12.sp)
+                }
+                Icon(Icons.Filled.ChevronRight, null, tint = C.muted)
+            }
             Section("PROFILE")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.clickable {

@@ -22,7 +22,7 @@ data class Msg(val id: Long, val ts: Long, val content: String, val attachments:
 data class Hit(val id: Long, val channel: String, val ts: Long, val content: String)
 
 /** Everything lives in one private SQLite file, with an FTS index for search. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 3) {
+class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file, null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE channels(id TEXT PRIMARY KEY, kind TEXT NOT NULL, guild TEXT, chname TEXT, custom TEXT, recipients TEXT, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL)")

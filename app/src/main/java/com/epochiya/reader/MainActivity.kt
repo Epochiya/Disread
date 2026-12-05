@@ -19,7 +19,7 @@ class MainActivity : ComponentActivity() {
                 val bar = if (p.light) SystemBarStyle.light(c, c) else SystemBarStyle.dark(c)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
-            ReaderTheme { App() }
+            ReaderTheme { androidx.compose.runtime.key(Store.profileId) { App() } }
         }
     }
 }
