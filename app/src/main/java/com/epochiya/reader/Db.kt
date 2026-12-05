@@ -167,6 +167,19 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
         } finally { w.endTransaction() }
     }
 
+    /** Swaps an index's names for a newer file's, keeping its place in the list. */
+    fun replaceIndex(id: Long, label: String, entries: Map<String, String>) {
+        val w = writableDatabase
+        w.beginTransaction()
+        try {
+            w.delete("names", "src=?", arrayOf(id.toString()))
+            val st = w.compileStatement("INSERT OR REPLACE INTO names(id, label, src) VALUES(?,?,?)")
+            for ((k, v) in entries) { st.bindString(1, k); st.bindString(2, v); st.bindLong(3, id); st.executeInsert() }
+            w.update("indexes", ContentValues().apply { put("label", label); put("count", entries.size) }, "id=?", arrayOf(id.toString()))
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+    }
+
     fun removeIndex(id: Long) {
         writableDatabase.delete("names", "src=?", arrayOf(id.toString()))
         writableDatabase.delete("indexes", "id=?", arrayOf(id.toString()))

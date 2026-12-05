@@ -165,7 +165,10 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
 
     // ---- parsers ----
 
-    private fun readIndex(input: InputStream, label: String) {
+    /** Reads a newer index.json into an existing index slot. */
+    fun replaceIndex(target: Long, u: Uri) { open(u) { readIndex(it, displayName(u) ?: "index.json", target) } }
+
+    private fun readIndex(input: InputStream, label: String, replace: Long? = null) {
         val r = json(input)
         val map = HashMap<String, String>()
         r.beginObject()
@@ -175,7 +178,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
             if (v.isNotEmpty() && v != "None") map[k] = v
         }
         r.endObject()
-        db.addIndex(label, map)
+        if (replace != null) db.replaceIndex(replace, label, map) else db.addIndex(label, map)
     }
 
     /** Account/user.json: your id plus your friends' usernames and display names. */

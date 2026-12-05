@@ -208,6 +208,14 @@ object Store {
         } catch (e: Exception) { toast("Couldn't read index: ${e.message ?: e.javaClass.simpleName}") }
     }
 
+    fun replaceIndex(id: Long, uri: Uri) = scope.launch {
+        try {
+            withContext(Dispatchers.IO) { Importer(app, db) {}.replaceIndex(id, uri) }
+            reload()
+            toast("Index updated: ${"%,d".format(indexes.firstOrNull { it.id == id }?.count ?: 0)} names")
+        } catch (e: Exception) { toast("Couldn't read index: ${e.message ?: e.javaClass.simpleName}") }
+    }
+
     fun removeIndex(id: Long) = scope.launch { withContext(Dispatchers.IO) { db.removeIndex(id) }; reload() }
 
     fun skipIndexStep() { skipIndex = true; prefs.edit().putBoolean("skipIndex", true).apply() }

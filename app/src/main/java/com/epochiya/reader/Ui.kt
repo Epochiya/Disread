@@ -778,8 +778,8 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
         val isGuild = ch?.kind == "guild"
         if (finding) FindBar(
             fq, { fq = it }, if (fq.isBlank()) "" else if (hits.isEmpty()) "0" else "${pos + 1}/${hits.size}",
-            onOlder = { if (pos + 1 < hits.size) goTo(pos + 1) },
-            onNewer = { if (pos > 0) goTo(pos - 1) },
+            onOlder = { if (hits.isNotEmpty()) goTo((pos + 1) % hits.size) },
+            onNewer = { if (hits.isNotEmpty()) goTo(if (pos > 0) pos - 1 else hits.lastIndex) },
             onClose = { finding = false; fq = "" },
             anyWord = anyWord, onAnyWord = { anyWord = it },
         ) else TopBar(
@@ -1606,6 +1606,10 @@ private fun SettingsScreen(onBack: (() -> Unit)?, onImport: () -> Unit, pickInde
         }
     }
     var name by remember { mutableStateOf(Store.name) }
+    var updatingIndex by remember { mutableStateOf<Long?>(null) }
+    val updateIndex = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> val id = updatingIndex; if (uri != null && id != null) Store.replaceIndex(id, uri); updatingIndex = null }
     var confirmWipe by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(C.bg)) {
@@ -1679,7 +1683,10 @@ private fun SettingsScreen(onBack: (() -> Unit)?, onImport: () -> Unit, pickInde
                     Icon(Icons.Filled.ListAlt, null, tint = C.muted)
                     Column(Modifier.padding(start = 12.dp).weight(1f)) {
                         Text(ix.label, color = C.white, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${"%,d".format(ix.count)} names", color = C.muted, fontSize = 12.sp)
+                        Text("${"%,d".format(ix.count)} names · tap ↻ to update", color = C.muted, fontSize = 12.sp)
+                    }
+                    IconButton({ updatingIndex = ix.id; updateIndex.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
+                        Icon(Icons.Filled.Refresh, "Update with a newer index.json", tint = C.muted)
                     }
                     IconButton({ Store.removeIndex(ix.id) }) { Icon(Icons.Filled.Close, "Remove", tint = C.muted) }
                 }
