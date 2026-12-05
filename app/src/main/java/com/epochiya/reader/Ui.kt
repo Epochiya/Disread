@@ -1270,12 +1270,40 @@ private fun markMatches(text: androidx.compose.ui.text.AnnotatedString, find: St
 fun isSpoiler(a: AttItem) = Fmt.fileName(a.url).contains("spoiler", true) || a.msg.content.contains("spoiler", true)
 
 @Composable
-private fun AttachmentList(items: List<AttItem>, empty: String, showChat: Boolean = false, onJump: (AttItem) -> Unit) {
-    if (items.isEmpty()) {
+private fun AttachmentList(all: List<AttItem>, empty: String, showChat: Boolean = false, onJump: (AttItem) -> Unit) {
+    if (all.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(empty, color = C.muted) }
         return
     }
     val names = remember(Store.channels) { Store.channels.associateBy { it.id } }
+    var q by rememberSaveable { mutableStateOf("") }
+    val items = remember(all, q, names) {
+        val n = q.trim().lowercase()
+        if (n.isEmpty()) all else all.filter {
+            Fmt.fileName(it.url).lowercase().contains(n) || it.msg.content.lowercase().contains(n) ||
+                names[it.channel]?.name?.lowercase()?.contains(n) == true
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+    Row(
+        Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp))
+            .background(C.side).padding(start = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Search, null, tint = C.muted, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f)) {
+            if (q.isEmpty()) Text("Search attachments", color = C.muted, fontSize = 15.sp)
+            androidx.compose.foundation.text.BasicTextField(
+                q, { q = it }, singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = C.white, fontSize = 15.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(C.blurple), modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (q.isNotEmpty()) IconButton({ q = "" }, Modifier.size(32.dp)) { Icon(Icons.Filled.Close, "Clear", tint = C.muted, modifier = Modifier.size(18.dp)) }
+    }
+    if (q.isNotBlank()) Text("${items.size} of ${all.size}", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
+    if (items.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No matching attachments", color = C.muted) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
         items(items.size, key = { i -> "${items[i].msg.id}:$i" }) { i ->
             val it = items[i]
@@ -1304,6 +1332,7 @@ private fun AttachmentList(items: List<AttItem>, empty: String, showChat: Boolea
             }
             HorizontalDivider(color = C.divider.copy(alpha = 0.4f))
         }
+    }
     }
 }
 
