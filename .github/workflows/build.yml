@@ -1,0 +1,75 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.SIGNING_KEYSTORE_B64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build
+        run: ./gradlew --no-daemon assembleRelease -Pvc=${{ github.run_number }} -Pvn=1.${{ github.run_number }}
+
+      # Reader's own key, in this repo's secrets SIGNING_KEYSTORE_B64 + SIGNING_PASS.
+      # Without them the APK is signed with a throwaway key and no release is published.
+      - name: Sign
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASS: ${{ secrets.SIGNING_PASS }}
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "BT=$BT" >> "$GITHUB_ENV"
+          KS="$RUNNER_TEMP/key.jks"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KS"
+          else
+            export SIGNING_PASS=throwaway
+            keytool -genkeypair -keystore "$KS" -alias tmp -keyalg RSA -keysize 2048 -validity 1000 \
+              -storepass "$SIGNING_PASS" -keypass "$SIGNING_PASS" -dname CN=Throwaway
+          fi
+          "$BT/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:SIGNING_PASS --out Reader.apk "$RUNNER_TEMP/aligned.apk"
+          rm -f "$KS"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reader
+          path: Reader.apk
+          if-no-files-found: error
+
+      - name: Check the signing certificate
+        id: cert
+        if: env.HAS_KEY == 'true'
+        env:
+          # Reader's own certificate. Anything else couldn't update installed copies.
+          EXPECTED_CERT: 1e3f623de96f01a3c62ff880e8934fe51d77badaffac7b64177ae886690c81bd
+        run: |
+          DIGEST=$("$BT/apksigner" verify --print-certs Reader.apk | grep -m1 'SHA-256 digest' | awk '{print $NF}')
+          echo "Signed with: $DIGEST"
+          if [ "$DIGEST" = "$EXPECTED_CERT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::error::Signing secret holds a different key. Not publishing."; exit 1; fi
+
+      - name: Publish release
+        if: env.HAS_KEY == 'true' && steps.cert.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.${{ github.run_number }}"
+          gh release create "$TAG" Reader.apk --title "Reader $TAG" \
+            --notes "Offline reader for your Discord data package." --target "${{ github.sha }}" --latest

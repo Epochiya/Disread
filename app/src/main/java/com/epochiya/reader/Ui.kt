@@ -1,0 +1,786 @@
+@file:OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+
+package com.epochiya.reader
+
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+
+object C {
+    val bg = Color(0xFF313338)
+    val side = Color(0xFF2B2D31)
+    val rail = Color(0xFF1E1F22)
+    val text = Color(0xFFDBDEE1)
+    val white = Color(0xFFF2F3F5)
+    val muted = Color(0xFF949BA4)
+    val blurple = Color(0xFF5865F2)
+    val link = Color(0xFF00A8FC)
+    val green = Color(0xFF23A55A)
+    val red = Color(0xFFDA373C)
+    val divider = Color(0xFF3F4147)
+    val selected = Color(0xFF404249)
+    private val avatarColors = listOf(0xFF5865F2, 0xFF757E8A, 0xFF3BA55C, 0xFFFAA61A, 0xFFED4245, 0xFFEB459E).map { Color(it) }
+    fun forName(s: String) = avatarColors[(s.hashCode() and 0x7fffffff) % avatarColors.size]
+}
+
+@Composable
+fun ReaderTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = C.blurple, onPrimary = Color.White, background = C.bg, onBackground = C.text,
+            surface = C.side, onSurface = C.text, surfaceVariant = C.rail, onSurfaceVariant = C.muted,
+            surfaceContainerHigh = C.side, surfaceContainerHighest = C.rail, outline = C.divider, error = C.red,
+        ),
+        content = content,
+    )
+}
+
+// ---------------------------------------------------------------- root
+
+@Composable
+fun App() {
+    var screen by rememberSaveable { mutableStateOf("home") }   // home | chat | search | settings
+    var chat by rememberSaveable { mutableStateOf<String?>(null) }
+    var jump by rememberSaveable { mutableStateOf<Long?>(null) }
+    var searchFromChat by rememberSaveable { mutableStateOf(false) }
+    var importMenu by remember { mutableStateOf(false) }
+
+    val files = rememberLauncherForActivityResultCompat()
+    val folder = rememberFolderLauncher()
+    val pickFiles = { files.launch(arrayOf("*/*")) }
+    val pickFolder = { folder.launch(null) }
+
+    androidx.activity.compose.BackHandler(enabled = screen != "home") {
+        screen = if (screen == "search" && searchFromChat && chat != null) "chat" else "home"
+    }
+
+    Box(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
+        when (screen) {
+            "chat" -> chat?.let { id ->
+                ChatScreen(
+                    id, jump,
+                    onJumpHandled = { jump = null },
+                    onBack = { screen = "home" },
+                    onSearch = { searchFromChat = true; screen = "search" },
+                )
+            }
+            "search" -> SearchScreen(
+                scopeId = if (searchFromChat) chat else null,
+                onBack = { screen = if (searchFromChat && chat != null) "chat" else "home" },
+                onOpen = { ch, id -> chat = ch; jump = id; screen = "chat" },
+            )
+            "settings" -> SettingsScreen(onBack = { screen = "home" }, onImport = { importMenu = true })
+            else -> Home(
+                onOpen = { chat = it; jump = null; screen = "chat" },
+                onSearch = { searchFromChat = false; screen = "search" },
+                onSettings = { screen = "settings" },
+                onImport = { importMenu = true },
+                pickFiles = pickFiles, pickFolder = pickFolder,
+            )
+        }
+        Store.importStatus?.let { ImportOverlay(it) }
+    }
+
+    if (importMenu) {
+        AlertDialog(
+            onDismissRequest = { importMenu = false },
+            containerColor = C.bg,
+            title = { Text("Import messages", color = C.white) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BigButton("Data package ZIP or messages.json", Icons.Filled.Description) { importMenu = false; pickFiles() }
+                    BigButton("Messages folder", Icons.Filled.Folder) { importMenu = false; pickFolder() }
+                    Text("Importing a chat again replaces its old copy.", color = C.muted, fontSize = 13.sp)
+                }
+            },
+            confirmButton = { TextButton({ importMenu = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun rememberLauncherForActivityResultCompat() =
+    androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) Store.importFiles(uris) }
+
+@Composable
+private fun rememberFolderLauncher() =
+    androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) Store.importTree(uri) }
+
+@Composable
+private fun ImportOverlay(status: String) {
+    Box(
+        Modifier.fillMaxSize().background(Color(0xCC000000))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.clip(RoundedCornerShape(12.dp)).background(C.bg).padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            CircularProgressIndicator(color = C.blurple)
+            Spacer(Modifier.height(16.dp))
+            Text(status, color = C.white)
+            Text("Keep the app open", color = C.muted, fontSize = 12.sp)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- shared bits
+
+@Composable
+fun Avatar(name: String, size: Dp, image: ImageBitmap? = null) {
+    if (image != null) {
+        Image(image, null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+    } else {
+        Box(Modifier.size(size).clip(CircleShape).background(C.forName(name)), contentAlignment = Alignment.Center) {
+            Text(
+                name.trim().firstOrNull()?.uppercase() ?: "?",
+                color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.42f).sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BigButton(label: String, icon: ImageVector, color: Color = C.blurple, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(color).clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Color.White)
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = Color.White, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit = {}) {
+    Column(Modifier.background(C.bg)) {
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = C.muted) }
+            else Spacer(Modifier.width(12.dp))
+            if (prefix != null) Text(prefix, color = C.muted, fontSize = 22.sp, modifier = Modifier.padding(end = 6.dp))
+            Text(
+                title, color = C.white, fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            actions()
+        }
+        HorizontalDivider(color = C.rail, thickness = 1.dp)
+    }
+}
+
+// ---------------------------------------------------------------- home / sidebar
+
+@Composable
+private fun Home(
+    onOpen: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onImport: () -> Unit,
+    pickFiles: () -> Unit, pickFolder: () -> Unit,
+) {
+    val chans = Store.channels
+    if (Store.loaded && chans.isEmpty()) { EmptyState(pickFiles, pickFolder, onSettings); return }
+
+    var guild by rememberSaveable { mutableStateOf<String?>(null) }
+    val guilds = remember(chans) { chans.filter { it.kind == "guild" }.groupBy { it.guild ?: "Unknown server" } }
+    val names = remember(guilds) { guilds.keys.sortedBy { it.lowercase() } }
+    if (guild != null && guild !in guilds) guild = null
+    var editing by remember { mutableStateOf<Channel?>(null) }
+
+    Row(Modifier.fillMaxSize()) {
+        // server rail
+        Column(
+            Modifier.width(72.dp).fillMaxHeight().background(C.rail).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RailItem(guild == null, C.blurple, onClick = { guild = null }) {
+                Icon(Icons.Filled.Forum, "Direct Messages", tint = Color.White)
+            }
+            HorizontalDivider(Modifier.width(32.dp).padding(vertical = 2.dp), color = C.divider, thickness = 2.dp)
+            names.forEach { g ->
+                RailItem(guild == g, C.forName(g), onClick = { guild = g }) {
+                    Text(initials(g), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            }
+            RailItem(false, C.side, onClick = onImport) { Icon(Icons.Filled.Add, "Import", tint = C.green) }
+        }
+        // channel panel
+        Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(topStart = 12.dp)).background(C.side)) {
+            Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    guild ?: "Direct Messages", color = C.white, fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                IconButton(onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = C.muted) }
+            }
+            Row(
+                Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.rail)
+                    .clickable(onClick = onSearch).padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Search, null, tint = C.muted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Search all messages", color = C.muted, fontSize = 14.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            val list = if (guild == null) chans.filter { it.kind != "guild" }
+            else guilds[guild].orEmpty().sortedBy { it.name.lowercase() }
+            if (guild == null && list.isEmpty()) {
+                Text("No direct messages. Pick a server on the left.", color = C.muted, modifier = Modifier.padding(16.dp))
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 16.dp)) {
+                if (guild != null) item {
+                    Text(
+                        "TEXT CHANNELS", color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp),
+                    )
+                }
+                items(list, key = { it.id }) { c ->
+                    ChannelRow(c, onClick = { onOpen(c.id) }, onLong = { editing = c })
+                }
+            }
+        }
+    }
+
+    editing?.let { c -> EditChannelDialog(c) { editing = null } }
+}
+
+private fun initials(s: String): String {
+    val words = s.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return words.take(3).joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
+}
+
+@Composable
+private fun RailItem(selected: Boolean, color: Color, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        if (selected) Box(
+            Modifier.align(Alignment.CenterStart).width(4.dp).height(40.dp)
+                .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)).background(C.white)
+        )
+        Box(
+            Modifier.size(48.dp).clip(if (selected) RoundedCornerShape(16.dp) else CircleShape)
+                .background(color).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) { content() }
+    }
+}
+
+@Composable
+private fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).combinedClickable(onClick = onClick, onLongClick = onLong)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when (c.kind) {
+            "guild" -> Text("#", color = C.muted, fontSize = 22.sp, modifier = Modifier.width(28.dp), textAlign = TextAlign.Center)
+            "group" -> Box(Modifier.size(36.dp).clip(CircleShape).background(C.forName(c.name)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Group, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+            else -> Avatar(c.name, 36.dp)
+        }
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text(c.name, color = C.white, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${"%,d".format(c.count)} messages · ${Fmt.range(c)}",
+                color = C.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditChannelDialog(c: Channel, onDone: () -> Unit) {
+    var name by remember { mutableStateOf(c.name) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDone,
+        containerColor = C.bg,
+        title = { Text(if (confirmDelete) "Delete this chat?" else "Edit chat", color = C.white) },
+        text = {
+            if (confirmDelete) Text("Removes \"${c.name}\" and its ${"%,d".format(c.count)} messages from this app.", color = C.text)
+            else Column {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
+                Spacer(Modifier.height(12.dp))
+                TextButton({ confirmDelete = true }) { Text("Delete chat", color = C.red) }
+            }
+        },
+        confirmButton = {
+            if (confirmDelete) TextButton({ Store.deleteChannel(c.id); onDone() }) { Text("Delete", color = C.red) }
+            else TextButton({ if (name.isNotBlank()) Store.rename(c.id, name.trim()); onDone() }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onDone) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun EmptyState(pickFiles: () -> Unit, pickFolder: () -> Unit, onSettings: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(C.bg).verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.size(88.dp).clip(RoundedCornerShape(28.dp)).background(C.blurple), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Forum, null, tint = Color.White, modifier = Modifier.size(44.dp))
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("Reader", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Open your Discord data package to read your messages offline. Nothing leaves this phone.",
+            color = C.muted, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(28.dp))
+        BigButton("Choose ZIP or messages.json", Icons.Filled.Description, onClick = pickFiles)
+        Spacer(Modifier.height(10.dp))
+        BigButton("Choose Messages folder", Icons.Filled.Folder, color = C.side, onClick = pickFolder)
+        Spacer(Modifier.height(24.dp))
+        Text(
+            "Get your package in Discord: Settings → Data & Privacy → Request all of my data.\n" +
+                "You can pick several messages.json files at once.",
+            color = C.muted, fontSize = 13.sp, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        TextButton(onSettings) { Text("Settings") }
+    }
+}
+
+// ---------------------------------------------------------------- chat
+
+@Composable
+private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onBack: () -> Unit, onSearch: () -> Unit) {
+    val ch = Store.channels.firstOrNull { it.id == id }
+    var msgs by remember(id) { mutableStateOf<List<Msg>?>(null) }
+    LaunchedEffect(id) { msgs = withContext(Dispatchers.IO) { Store.db.messages(id) } }
+    val state = rememberLazyListState()
+    var highlight by remember { mutableStateOf<Long?>(null) }
+    var showDate by remember { mutableStateOf(false) }
+    var pendingIndex by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(msgs, jumpTo) {
+        val l = msgs ?: return@LaunchedEffect
+        if (jumpTo != null) {
+            val i = l.indexOfFirst { it.id == jumpTo }
+            if (i >= 0) { state.scrollToItem(i); highlight = jumpTo }
+            onJumpHandled()
+        }
+    }
+    LaunchedEffect(pendingIndex) { pendingIndex?.let { state.scrollToItem(it); pendingIndex = null } }
+    LaunchedEffect(highlight) { if (highlight != null) { delay(2500); highlight = null } }
+
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        val isGuild = ch?.kind == "guild"
+        TopBar(ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack) {
+            IconButton(onSearch) { Icon(Icons.Filled.Search, "Search this chat", tint = C.muted) }
+            IconButton({ showDate = true }) { Icon(Icons.Filled.CalendarMonth, "Jump to date", tint = C.muted) }
+        }
+        val l = msgs
+        when {
+            l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
+            l.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No messages", color = C.muted) }
+            else -> LazyColumn(
+                Modifier.fillMaxSize(), state = state, reverseLayout = true,
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                items(l.size, key = { l[it].id }) { i ->
+                    val m = l[i]
+                    val older = l.getOrNull(i + 1)
+                    val newDay = older == null || Fmt.day(older.ts) != Fmt.day(m.ts)
+                    val start = newDay || m.ts - older!!.ts > 7 * 60_000
+                    Column {
+                        if (newDay) DateDivider(m.ts)
+                        MessageRow(m, start, highlight == m.id)
+                    }
+                }
+                item { ChatIntro(ch) }
+            }
+        }
+    }
+
+    if (showDate) {
+        val l = msgs.orEmpty()
+        val initial = l.firstOrNull()?.ts?.let { Fmt.day(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
+        val dp = rememberDatePickerState(initialSelectedDateMillis = initial)
+        DatePickerDialog(
+            onDismissRequest = { showDate = false },
+            confirmButton = {
+                TextButton({
+                    dp.selectedDateMillis?.let { sel ->
+                        val start = Instant.ofEpochMilli(sel).atZone(ZoneOffset.UTC).toLocalDate()
+                            .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                        // list is newest first: the oldest message on/after the chosen day
+                        val idx = l.indexOfLast { it.ts >= start }
+                        val target = if (idx >= 0) idx else l.lastIndex
+                        pendingIndex = target
+                        l.getOrNull(target)?.let { highlight = it.id }
+                    }
+                    showDate = false
+                }) { Text("Jump") }
+            },
+            dismissButton = { TextButton({ showDate = false }) { Text("Cancel") } },
+        ) { DatePicker(dp) }
+    }
+}
+
+@Composable
+private fun ChatIntro(ch: Channel?) {
+    if (ch == null) return
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp)) {
+        if (ch.kind == "guild") {
+            Box(Modifier.size(68.dp).clip(CircleShape).background(C.selected), contentAlignment = Alignment.Center) {
+                Text("#", color = C.white, fontSize = 40.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("Welcome to #${ch.name}!", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text("${ch.guild ?: ""} · your messages from ${Fmt.range(ch)}", color = C.muted)
+        } else {
+            Avatar(ch.name, 80.dp)
+            Spacer(Modifier.height(8.dp))
+            Text(ch.name, color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text("This is the beginning of your exported messages with ${ch.name}.", color = C.muted)
+            Text("Discord exports only include the messages you sent.", color = C.muted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun DateDivider(ts: Long) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f), color = C.divider)
+        Text(Fmt.divider(ts), color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp))
+        HorizontalDivider(Modifier.weight(1f), color = C.divider)
+    }
+}
+
+@Composable
+private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean) {
+    var reveal by remember { mutableStateOf(false) }
+    val h24 = Store.use24h
+    val body = remember(m.content, reveal, h24) { Markdown.render(m.content, reveal, h24) }
+    val hasSpoiler = remember(m.content) { m.content.contains("||") }
+    var base = Modifier.fillMaxWidth().background(if (highlighted) Color(0x405865F2) else Color.Transparent)
+    if (hasSpoiler) base = base.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { reveal = !reveal }
+
+    if (Store.compact) {
+        Column(base.padding(horizontal = 12.dp, vertical = 2.dp)) {
+            val line = buildAnnotatedString {
+                withStyle(SpanStyle(color = C.muted, fontSize = 11.sp)) { append(Fmt.time(m.ts, h24) + "  ") }
+                withStyle(SpanStyle(color = C.white, fontWeight = FontWeight.SemiBold)) { append(Store.name) }
+                append("  ")
+                append(body)
+            }
+            Text(line, color = C.text, fontSize = 15.sp, lineHeight = 20.sp)
+            m.attachments.forEach { AttachmentView(it) }
+        }
+        return
+    }
+
+    Row(base.padding(start = 16.dp, end = 16.dp, top = if (start) 14.dp else 2.dp, bottom = 2.dp)) {
+        if (start) Avatar(Store.name, 40.dp, Store.avatar) else Spacer(Modifier.width(40.dp))
+        Column(Modifier.padding(start = 14.dp).weight(1f)) {
+            if (start) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Store.name, color = C.white, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(Fmt.stamp(m.ts, h24), color = C.muted, fontSize = 12.sp)
+            }
+            if (m.content.isNotBlank()) Text(body, color = C.text, fontSize = 16.sp, lineHeight = 22.sp)
+            m.attachments.forEach { AttachmentView(it) }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentView(url: String) {
+    val ctx = LocalContext.current
+    val name = remember(url) { Fmt.fileName(url) }
+    val photo = Store.photos[name.lowercase()]
+    Column(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+        if (photo != null) LocalImage(photo)
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).background(C.side).border(1.dp, C.rail, RoundedCornerShape(8.dp))
+                .combinedClickable(onClick = { copy(ctx, url) }, onLongClick = { share(ctx, url) })
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("📎", fontSize = 16.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = C.text, fontWeight = FontWeight.SemiBold)) { append("Attachment: ") }
+                    withStyle(SpanStyle(color = C.link)) { append(name) }
+                },
+                fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalImage(uri: Uri) {
+    val ctx = LocalContext.current
+    val bmp by produceState<ImageBitmap?>(null, uri) { value = withContext(Dispatchers.IO) { Images.load(ctx, uri) } }
+    bmp?.let {
+        Image(
+            it, null,
+            Modifier.padding(bottom = 4.dp).widthIn(max = 300.dp).heightIn(max = 340.dp).clip(RoundedCornerShape(8.dp)),
+            contentScale = ContentScale.Fit,
+        )
+    }
+}
+
+private fun copy(ctx: Context, url: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("Attachment link", url))
+    Toast.makeText(ctx, "Link copied", Toast.LENGTH_SHORT).show()
+}
+
+private fun share(ctx: Context, url: String) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+    try {
+        ctx.startActivity(Intent(send).setPackage("com.discord"))
+    } catch (e: ActivityNotFoundException) {
+        ctx.startActivity(Intent.createChooser(send, "Share link"))
+    }
+}
+
+// ---------------------------------------------------------------- search
+
+@Composable
+private fun SearchScreen(scopeId: String?, onBack: () -> Unit, onOpen: (String, Long) -> Unit) {
+    var q by rememberSaveable { mutableStateOf("") }
+    var thisChat by rememberSaveable { mutableStateOf(scopeId != null) }
+    var results by remember { mutableStateOf<List<Hit>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    val names = remember(Store.channels) { Store.channels.associateBy { it.id } }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(q, thisChat) {
+        if (q.isBlank()) { results = emptyList(); return@LaunchedEffect }
+        delay(250)
+        searching = true
+        results = withContext(Dispatchers.IO) { Store.db.search(q, if (thisChat) scopeId else null) }
+        searching = false
+    }
+
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = C.muted) }
+            TextField(
+                q, { q = it },
+                modifier = Modifier.weight(1f).focusRequester(focus),
+                placeholder = { Text("Search") },
+                singleLine = true,
+                shape = RoundedCornerShape(8.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = C.rail, unfocusedContainerColor = C.rail,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+                trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Clear", tint = C.muted) } },
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        if (scopeId != null) Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(thisChat, { thisChat = true }, label = { Text("This chat") })
+            FilterChip(!thisChat, { thisChat = false }, label = { Text("All chats") })
+        }
+        if (q.isNotBlank() && !searching) Text(
+            if (results.size >= 500) "500+ results" else "${results.size} results",
+            color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            items(results, key = { it.id }) { h ->
+                val c = names[h.channel]
+                Column(
+                    Modifier.fillMaxWidth().clickable { onOpen(h.channel, h.id) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Row {
+                        Text(
+                            (if (c?.kind == "guild") "#" else "@") + (c?.name ?: "?") + (c?.guild?.let { " · $it" } ?: ""),
+                            color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        Text(Fmt.stamp(h.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
+                    }
+                    Text(
+                        Markdown.render(h.content, true, Store.use24h), color = C.text, fontSize = 15.sp,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                HorizontalDivider(color = C.divider.copy(alpha = 0.4f))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+@Composable
+private fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit) {
+    val ctx = LocalContext.current
+    val pickAvatar = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) Store.setAvatar(uri) }
+    val pickPhotos = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
+            Store.setPhotoTree(uri)
+        }
+    }
+    var name by remember { mutableStateOf(Store.name) }
+    var confirmWipe by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        TopBar("Settings", onBack = onBack)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            Section("PROFILE")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.clickable {
+                    pickAvatar.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }) { Avatar(Store.name, 64.dp, Store.avatar) }
+                Spacer(Modifier.width(16.dp))
+                OutlinedTextField(
+                    name, { name = it; if (it.isNotBlank()) Store.setName(it.trim()) },
+                    label = { Text("Display name") }, singleLine = true, modifier = Modifier.weight(1f),
+                )
+            }
+            Row {
+                TextButton({
+                    pickAvatar.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }) { Text("Choose avatar") }
+                if (Store.avatar != null) TextButton({ Store.setAvatar(null) }) { Text("Remove", color = C.muted) }
+            }
+            Text("The export doesn't include your name or picture, so set them here.", color = C.muted, fontSize = 12.sp)
+
+            Section("APPEARANCE")
+            SwitchRow("24-hour time", Store.use24h) { Store.set24h(it) }
+            SwitchRow("Compact message layout", Store.compact) { Store.setCompact(it) }
+
+            Section("PHOTOS")
+            Text(
+                "Pick the folder where you keep photos you sent. Attachments with a matching filename show inline.",
+                color = C.muted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            val tree = Store.photoTree
+            Text(
+                when {
+                    tree == null -> "No folder chosen"
+                    Store.photosIndexing -> "Scanning folder…"
+                    else -> "${"%,d".format(Store.photos.size)} photos found"
+                },
+                color = C.text,
+            )
+            Row {
+                TextButton({ pickPhotos.launch(null) }) { Text(if (tree == null) "Choose folder" else "Change folder") }
+                if (tree != null) TextButton({ Store.setPhotoTree(null) }) { Text("Clear", color = C.muted) }
+            }
+
+            Section("DATA")
+            val total = Store.channels.sumOf { it.count }
+            Text("${"%,d".format(total)} messages in ${Store.channels.size} chats", color = C.text)
+            Spacer(Modifier.height(8.dp))
+            BigButton("Import more", Icons.Filled.Add, onClick = onImport)
+            Spacer(Modifier.height(10.dp))
+            BigButton("Delete imported data", Icons.Filled.Delete, color = C.red) { confirmWipe = true }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "Reader has no internet permission. Your messages are stored only in this app's private storage.",
+                color = C.muted, fontSize = 12.sp,
+            )
+        }
+    }
+
+    if (confirmWipe) AlertDialog(
+        onDismissRequest = { confirmWipe = false },
+        containerColor = C.bg,
+        title = { Text("Delete everything?", color = C.white) },
+        text = { Text("All imported chats are removed from this app. Your original export files aren't touched.", color = C.text) },
+        confirmButton = { TextButton({ Store.wipe(); confirmWipe = false }) { Text("Delete", color = C.red) } },
+        dismissButton = { TextButton({ confirmWipe = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun Section(title: String) {
+    Text(
+        title, color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun SwitchRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!value) }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = C.text, modifier = Modifier.weight(1f))
+        Switch(value, onChange, colors = SwitchDefaults.colors(checkedTrackColor = C.blurple))
+    }
+}

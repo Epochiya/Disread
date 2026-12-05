@@ -1,0 +1,280 @@
+package com.epochiya.reader
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.JsonReader
+import android.util.JsonToken
+import androidx.documentfile.provider.DocumentFile
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.Reader
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.util.zip.ZipInputStream
+
+/**
+ * Reads a Discord data package (ZIP), its Messages folder, or loose messages.json / messages.csv files
+ * into the local database. Everything is streamed so huge exports don't need to fit in memory.
+ */
+class Importer(private val ctx: Context, private val db: Db, private val progress: (String) -> Unit) {
+
+    private class Meta(val kind: String, val name: String?, val guild: String?)
+
+    private val metas = HashMap<String, Meta>()
+    private val index = HashMap<String, String>()
+    private val touched = LinkedHashSet<String>()
+    private val fileNames = HashMap<String, String>()
+    private val writer = db.Writer()
+    private var total = 0
+
+    /** Returns (chats, messages) imported. */
+    fun importFiles(uris: List<Uri>): Pair<Int, Int> {
+        for (u in uris) {
+            val name = displayName(u) ?: "messages.json"
+            val lower = name.lowercase()
+            when {
+                lower.endsWith(".zip") -> zip(u)
+                lower == "index.json" -> open(u) { readIndex(it) }
+                lower == "channel.json" -> {}
+                else -> {
+                    val id = "file-" + Integer.toHexString((name + size(u)).hashCode())
+                    val base = name.substringBeforeLast('.')
+                    fileNames[id] = if (base.equals("messages", true)) "Imported chat ${fileNames.size + 1}" else base
+                    open(u) { if (lower.endsWith(".csv")) readCsv(it, id) else readMessages(it, id) }
+                }
+            }
+        }
+        return finish()
+    }
+
+    fun importTree(tree: Uri): Pair<Int, Int> {
+        val root = DocumentFile.fromTreeUri(ctx, tree) ?: return 0 to 0
+        walk(root, 0)
+        return finish()
+    }
+
+    private fun walk(dir: DocumentFile, depth: Int) {
+        val kids = dir.listFiles()
+        val hasIndex = kids.firstOrNull { it.isFile && it.name.equals("index.json", true) }
+        val msgFile = kids.firstOrNull { it.isFile && (it.name.equals("messages.json", true) || it.name.equals("messages.csv", true)) }
+        when {
+            hasIndex != null -> {
+                open(hasIndex.uri) { readIndex(it) }
+                kids.filter { it.isDirectory }.forEach { channelDir(it) }
+            }
+            msgFile != null -> channelDir(dir)
+            depth < 3 -> kids.filter { it.isDirectory }.forEach { walk(it, depth + 1) }
+        }
+    }
+
+    private fun channelDir(dir: DocumentFile) {
+        val id = (dir.name ?: return).removePrefix("c")
+        for (f in dir.listFiles()) {
+            when (f.name?.lowercase()) {
+                "channel.json" -> open(f.uri) { readChannel(it, id) }
+                "messages.json" -> open(f.uri) { readMessages(it, id) }
+                "messages.csv" -> open(f.uri) { readCsv(it, id) }
+            }
+        }
+    }
+
+    private fun zip(u: Uri) {
+        ctx.contentResolver.openInputStream(u)?.use { raw ->
+            val z = ZipInputStream(raw.buffered(1 shl 16))
+            val keep = object : FilterInputStream(z) { override fun close() {} }
+            while (true) {
+                val e = z.nextEntry ?: break
+                if (e.isDirectory) continue
+                val segs = e.name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+                val i = segs.indexOfLast { it.equals("messages", true) }
+                if (i < 0) continue
+                val rest = segs.drop(i + 1)
+                when {
+                    rest.size == 1 && rest[0].equals("index.json", true) -> readIndex(keep)
+                    rest.size == 2 -> {
+                        val id = rest[0].removePrefix("c")
+                        when (rest[1].lowercase()) {
+                            "channel.json" -> readChannel(keep, id)
+                            "messages.json" -> readMessages(keep, id)
+                            "messages.csv" -> readCsv(keep, id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- parsers ----
+
+    private fun readIndex(input: InputStream) {
+        val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        r.beginObject()
+        while (r.hasNext()) {
+            val k = r.nextName()
+            val v = r.str()
+            if (v.isNotEmpty()) index[k] = v
+        }
+        r.endObject()
+    }
+
+    private fun readChannel(input: InputStream, id: String) {
+        val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        var type = ""; var name: String? = null; var guild: String? = null
+        r.beginObject()
+        while (r.hasNext()) {
+            when (r.nextName()) {
+                "type" -> type = r.str()
+                "name" -> name = r.str().ifEmpty { null }
+                "guild" -> if (r.peek() == JsonToken.BEGIN_OBJECT) {
+                    r.beginObject()
+                    while (r.hasNext()) if (r.nextName() == "name") guild = r.str() else r.skipValue()
+                    r.endObject()
+                } else r.skipValue()
+                else -> r.skipValue()
+            }
+        }
+        r.endObject()
+        val kind = when {
+            type == "1" || type.equals("DM", true) -> "dm"
+            type == "3" || type.equals("GROUP_DM", true) -> "group"
+            guild != null || type.startsWith("GUILD", true) || type in setOf("0", "2", "5", "10", "11", "12", "15") -> "guild"
+            else -> "other"
+        }
+        metas[id] = Meta(kind, name, guild)
+    }
+
+    private fun begin(id: String) {
+        if (touched.add(id)) db.clearChannel(id)
+    }
+
+    private fun add(id: String, ts: String, content: String, attachments: String) {
+        val att = attachments.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (content.isBlank() && att.isEmpty()) return  // nothing to show
+        writer.add(id, parseTs(ts), content, att.joinToString("\n"))
+        if (++total % 2000 == 0) progress("Imported ${"%,d".format(total)} messages…")
+    }
+
+    private fun readMessages(input: InputStream, id: String) {
+        begin(id)
+        val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        writer.tx {
+            r.beginArray()
+            while (r.hasNext()) {
+                var ts = ""; var content = ""; var att = ""
+                r.beginObject()
+                while (r.hasNext()) {
+                    when (r.nextName().lowercase()) {
+                        "timestamp" -> ts = r.str()
+                        "contents", "content" -> content = r.str()
+                        "attachments" -> att = r.str()
+                        else -> r.skipValue()
+                    }
+                }
+                r.endObject()
+                add(id, ts, content, att)
+            }
+            r.endArray()
+        }
+    }
+
+    private fun readCsv(input: InputStream, id: String) {
+        begin(id)
+        var cols: Map<String, Int>? = null
+        writer.tx {
+            csvRows(InputStreamReader(input, Charsets.UTF_8)) { row ->
+                val c = cols
+                if (c == null) {
+                    cols = row.withIndex().associate { it.value.trim().lowercase() to it.index }
+                } else {
+                    fun col(n: String) = c[n]?.let { row.getOrNull(it) } ?: ""
+                    add(id, col("timestamp"), col("contents"), col("attachments"))
+                }
+            }
+        }
+    }
+
+    private fun finish(): Pair<Int, Int> {
+        progress("Organizing chats…")
+        for (id in touched) {
+            val m = metas[id]
+            val idx = index[id]
+            val kind = m?.kind ?: when {
+                idx?.startsWith("Direct Message with") == true || id.startsWith("file-") -> "dm"
+                idx != null && idx.contains(" in ") -> "guild"
+                else -> "other"
+            }
+            val name = when (kind) {
+                "guild" -> m?.name ?: idx?.substringBefore(" in ") ?: "unknown"
+                "dm" -> idx?.removePrefix("Direct Message with ")?.removeSuffix("#0") ?: fileNames[id] ?: "Unknown user"
+                else -> m?.name ?: idx ?: fileNames[id] ?: "Unknown channel"
+            }
+            val guild = if (kind == "guild") m?.guild ?: idx?.substringAfter(" in ", "")?.ifBlank { null } ?: "Unknown server" else null
+            db.finishChannel(id, name, kind, guild)
+        }
+        return touched.size to total
+    }
+
+    // ---- helpers ----
+
+    private fun open(u: Uri, block: (InputStream) -> Unit) {
+        ctx.contentResolver.openInputStream(u)?.use { block(it.buffered(1 shl 16)) }
+    }
+
+    private fun displayName(u: Uri): String? =
+        ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: u.lastPathSegment?.substringAfterLast('/')
+
+    private fun size(u: Uri): Long =
+        ctx.contentResolver.query(u, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        } ?: 0L
+
+    private fun JsonReader.str(): String = when (peek()) {
+        JsonToken.NULL -> { nextNull(); "" }
+        JsonToken.STRING, JsonToken.NUMBER -> nextString()
+        JsonToken.BOOLEAN -> nextBoolean().toString()
+        else -> { skipValue(); "" }
+    }
+
+    companion object {
+        fun parseTs(s: String): Long {
+            val t = s.trim().replace(' ', 'T')
+            return try {
+                OffsetDateTime.parse(t).toInstant().toEpochMilli()
+            } catch (e: Exception) {
+                try { LocalDateTime.parse(t.take(19)).toInstant(ZoneOffset.UTC).toEpochMilli() } catch (e2: Exception) { 0L }
+            }
+        }
+
+        /** Minimal RFC 4180 reader: quoted fields may contain commas, quotes and newlines. */
+        fun csvRows(reader: Reader, row: (List<String>) -> Unit) {
+            val br = reader.buffered()
+            val cur = StringBuilder()
+            var fields = ArrayList<String>()
+            var quoted = false
+            while (true) {
+                val c = br.read()
+                if (c == -1) break
+                val ch = c.toChar()
+                if (quoted) {
+                    if (ch == '"') {
+                        br.mark(1)
+                        val n = br.read()
+                        if (n == '"'.code) cur.append('"') else { quoted = false; if (n != -1) br.reset() }
+                    } else cur.append(ch)
+                } else when (ch) {
+                    '"' -> quoted = true
+                    ',' -> { fields.add(cur.toString()); cur.setLength(0) }
+                    '\n' -> { fields.add(cur.toString()); cur.setLength(0); row(fields); fields = ArrayList() }
+                    '\r' -> {}
+                    else -> cur.append(ch)
+                }
+            }
+            if (cur.isNotEmpty() || fields.isNotEmpty()) { fields.add(cur.toString()); row(fields) }
+        }
+    }
+}

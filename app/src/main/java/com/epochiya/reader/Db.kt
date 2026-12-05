@@ -1,0 +1,121 @@
+package com.epochiya.reader
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+data class Channel(
+    val id: String, val name: String, val kind: String, val guild: String?,
+    val count: Int, val first: Long, val last: Long,
+)
+
+data class Msg(val id: Long, val ts: Long, val content: String, val attachments: List<String>)
+
+data class Hit(val id: Long, val channel: String, val ts: Long, val content: String)
+
+/** Everything lives in one private SQLite file, with an FTS index for search. */
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "reader.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE channels(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, guild TEXT, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, ts INTEGER NOT NULL, content TEXT NOT NULL, attachments TEXT NOT NULL)")
+        db.execSQL("CREATE INDEX msg_ch_ts ON messages(channel, ts, id)")
+        try {
+            db.execSQL("CREATE VIRTUAL TABLE fts USING fts4(content, tokenize=unicode61)")
+        } catch (e: Exception) {
+            db.execSQL("CREATE VIRTUAL TABLE fts USING fts4(content)")
+        }
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+
+    fun channels(): List<Channel> {
+        val out = ArrayList<Channel>()
+        readableDatabase.rawQuery("SELECT id, name, kind, guild, count, first, last FROM channels ORDER BY last DESC", null).use { c ->
+            while (c.moveToNext()) out += Channel(
+                c.getString(0), c.getString(1), c.getString(2), if (c.isNull(3)) null else c.getString(3),
+                c.getInt(4), c.getLong(5), c.getLong(6),
+            )
+        }
+        return out
+    }
+
+    /** Newest first: the chat list is drawn bottom-up, like Discord. */
+    fun messages(channel: String): List<Msg> {
+        val out = ArrayList<Msg>()
+        readableDatabase.rawQuery(
+            "SELECT id, ts, content, attachments FROM messages WHERE channel=? ORDER BY ts DESC, id DESC", arrayOf(channel),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val a = c.getString(3)
+                out += Msg(c.getLong(0), c.getLong(1), c.getString(2), if (a.isEmpty()) emptyList() else a.split('\n'))
+            }
+        }
+        return out
+    }
+
+    fun search(query: String, channel: String?): List<Hit> {
+        val words = query.split(Regex("\\s+")).map { it.replace("\"", "") }.filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val match = words.joinToString(" ") { "\"$it*\"" }
+        val sql = "SELECT m.id, m.channel, m.ts, m.content FROM fts JOIN messages m ON m.id = fts.docid WHERE fts MATCH ?" +
+            (if (channel != null) " AND m.channel = ?" else "") + " ORDER BY m.ts DESC LIMIT 500"
+        val args = if (channel != null) arrayOf(match, channel) else arrayOf(match)
+        val out = ArrayList<Hit>()
+        try {
+            readableDatabase.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) out += Hit(c.getLong(0), c.getString(1), c.getLong(2), c.getString(3))
+            }
+        } catch (e: Exception) { /* malformed query: no results */ }
+        return out
+    }
+
+    fun clearChannel(id: String) {
+        val w = writableDatabase
+        w.execSQL("DELETE FROM fts WHERE docid IN (SELECT id FROM messages WHERE channel=?)", arrayOf(id))
+        w.execSQL("DELETE FROM messages WHERE channel=?", arrayOf(id))
+        w.execSQL("DELETE FROM channels WHERE id=?", arrayOf(id))
+    }
+
+    fun finishChannel(id: String, name: String, kind: String, guild: String?) {
+        val w = writableDatabase
+        w.rawQuery("SELECT COUNT(*), MIN(ts), MAX(ts) FROM messages WHERE channel=?", arrayOf(id)).use { c ->
+            c.moveToFirst()
+            val n = c.getInt(0)
+            if (n == 0) { w.delete("channels", "id=?", arrayOf(id)); return }
+            val v = ContentValues().apply {
+                put("id", id); put("name", name); put("kind", kind); put("guild", guild)
+                put("count", n); put("first", c.getLong(1)); put("last", c.getLong(2))
+            }
+            w.insertWithOnConflict("channels", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun rename(id: String, name: String) {
+        writableDatabase.execSQL("UPDATE channels SET name=? WHERE id=?", arrayOf(name, id))
+    }
+
+    fun wipe() {
+        val w = writableDatabase
+        w.execSQL("DELETE FROM fts"); w.execSQL("DELETE FROM messages"); w.execSQL("DELETE FROM channels")
+        w.execSQL("VACUUM")
+    }
+
+    inner class Writer {
+        private val w = writableDatabase
+        private val ins = w.compileStatement("INSERT INTO messages(channel, ts, content, attachments) VALUES(?,?,?,?)")
+        private val fts = w.compileStatement("INSERT INTO fts(docid, content) VALUES(?,?)")
+
+        fun <T> tx(block: () -> T): T {
+            w.beginTransaction()
+            try { val r = block(); w.setTransactionSuccessful(); return r } finally { w.endTransaction() }
+        }
+
+        fun add(channel: String, ts: Long, content: String, attachments: String) {
+            ins.bindString(1, channel); ins.bindLong(2, ts); ins.bindString(3, content); ins.bindString(4, attachments)
+            val id = ins.executeInsert()
+            if (content.isNotBlank()) { fts.bindLong(1, id); fts.bindString(2, content); fts.executeInsert() }
+        }
+    }
+}
