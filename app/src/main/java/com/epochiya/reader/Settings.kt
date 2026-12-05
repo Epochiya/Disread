@@ -212,6 +212,12 @@ private fun AppearancePage(onBack: () -> Unit) {
     var themePage by remember { mutableStateOf(false) }
     if (themePage) { ThemePage { themePage = false }; return }
     SubPage("Appearance", onBack) {
+        Group("Layout") {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LayoutOption("tabs", "Tabs", "Recommended", "Servers · Messages · Attachments · You. Chats open full screen.", Store.tabsLayout) { Store.changeLayout("tabs") }
+                LayoutOption("classic", "Classic panels", null, "Server rail and DMs side by side, swipe the chat to show panels.", !Store.tabsLayout) { Store.changeLayout("classic") }
+            }
+        }
         Group("Theme") {
             ToggleRow("Same as Device Theme", Store.followSystem, "Match your device's light or dark mode.") { Store.changeFollowSystem(it) }
             GroupDivider()

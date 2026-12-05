@@ -169,7 +169,10 @@ fun App() {
         chat = id; Store.rememberChat(id); searching = false; settle(0f)
     }
 
-    androidx.activity.compose.BackHandler(enabled = searching || (chat != null && panel.targetValue != 1f) || tab != "home") {
+    androidx.activity.compose.BackHandler(enabled = Store.tabsLayout && (searching || tab != "home")) {
+        if (searching) searching = false else tab = "home"
+    }
+    androidx.activity.compose.BackHandler(enabled = !Store.tabsLayout && (searching || (chat != null && panel.targetValue != 1f) || tab != "home")) {
         when {
             searching -> searching = false
             fromSearch && chat != null && panel.targetValue == 0f -> { fromSearch = false; searching = true }
@@ -185,6 +188,40 @@ fun App() {
             if (Store.browsing) FileBrowser { Store.browsing = false }
             Store.importStatus?.let { ImportOverlay(it) }
             if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
+            return@BoxWithConstraints
+        }
+        if (Store.tabsLayout) {
+            TabsShell(
+                tab = tab, onTab = { tab = it }, chat = chat, jump = jump,
+                onJumpHandled = { jump = null },
+                openChat = { id, at -> openChat(id, at) },
+                closeChat = {
+                    if (fromSearch) { fromSearch = false; searching = true }
+                    chat = null; Store.rememberChat(null)
+                },
+                onSearchAll = { searchFromChat = false; search.reset(); searching = true },
+                onSearchChat = { searchFromChat = true; search.reset(); searching = true },
+                onImport = { importMenu = true }, onAddConvo = { addConvo = true },
+                pickIndex = pickIndex, pickFiles = pickFiles, pickFolder = pickFolder,
+            )
+            androidx.compose.animation.AnimatedVisibility(
+                visible = searching,
+                enter = androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(260)) { it } + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(220)) { it } + androidx.compose.animation.fadeOut(),
+            ) {
+                SearchScreen(
+                    scopeId = if (searchFromChat) chat else null,
+                    onBack = { searching = false },
+                    onOpen = { c, id -> openChat(c, id); fromSearch = true },
+                    onOpenChat = { c -> openChat(c, null); fromSearch = true },
+                    state = search,
+                )
+            }
+            if (Store.browsing) FileBrowser { Store.browsing = false }
+            Store.importStatus?.let { ImportOverlay(it) }
+            Store.viewing?.let { ImageViewer(it) { Store.viewing = null } }
+            if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
+            if (Store.layout == null) LayoutChooser { Store.changeLayout(it) }
             return@BoxWithConstraints
         }
         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -347,13 +384,213 @@ fun App() {
     }
 }
 
+/** Discord's newer mobile layout: Servers · Messages · Attachments · You, chats open full screen. */
+@Composable
+private fun TabsShell(
+    tab: String, onTab: (String) -> Unit, chat: String?, jump: Long?, onJumpHandled: () -> Unit,
+    openChat: (String, Long?) -> Unit, closeChat: () -> Unit,
+    onSearchAll: () -> Unit, onSearchChat: () -> Unit, onImport: () -> Unit, onAddConvo: () -> Unit,
+    pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var info by remember(chat) { mutableStateOf(false) }
+    // swipe-from-left to go back, like Discord's push screens
+    val drag = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(chat) { drag.snapTo(0f) }
+    androidx.activity.compose.BackHandler(enabled = chat != null) { if (info) info = false else closeChat() }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val w = constraints.maxWidth.toFloat()
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                androidx.compose.animation.Crossfade(targetState = tab, animationSpec = androidx.compose.animation.core.tween(160), label = "tabs") { t ->
+                    when (t) {
+                        "servers" -> Home(
+                            onOpen = { openChat(it, null) }, onSearch = onSearchAll, onSettings = { onTab("settings") },
+                            onImport = onImport, onAddConvo = onAddConvo, onMedia = { onTab("media") },
+                            pickFiles = pickFiles, pickFolder = pickFolder, serversOnly = true,
+                        )
+                        "media" -> MediaScreen(onBack = null, onOpen = { c, id -> openChat(c, id) })
+                        "settings" -> SettingsScreen(onBack = null, onImport = onImport, pickIndex = pickIndex)
+                        else -> MessagesTab(onOpen = { openChat(it, null) }, onSearch = onSearchAll, onAddConvo = onAddConvo, pickFiles = pickFiles, pickFolder = pickFolder)
+                    }
+                }
+            }
+            BottomBar(tab, onTab)
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = chat != null,
+            enter = if (Store.noMotion) androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(0))
+                else androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it },
+            exit = if (Store.noMotion) androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(0))
+                else androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(220)) { it },
+        ) {
+            var shown by remember { mutableStateOf(chat) }
+            if (chat != null) shown = chat
+            val id = shown ?: return@AnimatedVisibility
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer { translationX = drag.value * w; shadowElevation = if (drag.value > 0f) 24f else 0f }
+                    .pointerInput(id) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                            var dx = 0f; var dy = 0f; var dragging = false
+                            while (true) {
+                                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!c.pressed) break
+                                val d = c.position - c.previousPosition
+                                tracker.addPosition(c.uptimeMillis, c.position)
+                                if (!dragging) {
+                                    dx += d.x; dy += d.y
+                                    if (dx > slop * 0.6f && dx > kotlin.math.abs(dy) * 0.8f) dragging = true
+                                    else if (dx < -slop || kotlin.math.abs(dy) > slop * 2.5f) break
+                                }
+                                if (dragging) {
+                                    c.consume()
+                                    val nv = (drag.value + d.x / w).coerceIn(0f, 1f)
+                                    scope.launch { drag.snapTo(nv) }
+                                }
+                            }
+                            if (dragging) {
+                                val v = tracker.calculateVelocity().x / w
+                                if (v > 0.35f || drag.value > 0.3f) scope.launch { drag.animateTo(1f, androidx.compose.animation.core.tween(160)); closeChat() }
+                                else scope.launch { drag.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f)) }
+                            }
+                        }
+                    }
+            ) {
+                ChatScreen(
+                    id, jump, onJumpHandled = onJumpHandled, onBack = closeChat,
+                    onSearch = onSearchChat, onInfo = { info = true },
+                )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = info,
+                    enter = androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(240)) { it },
+                    exit = androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(200)) { it },
+                ) {
+                    Column(Modifier.fillMaxSize().background(C.side)) {
+                        TopBar("Profile", onBack = { info = false })
+                        ChatInfo(id, onSearch = { info = false; onSearchChat() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The Messages tab: Discord's full-width DM list. */
+@Composable
+private fun MessagesTab(onOpen: (String) -> Unit, onSearch: () -> Unit, onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit) {
+    val chans = Store.channels
+    if (Store.loaded && chans.isEmpty()) { EmptyState(onAddConvo, pickFiles, pickFolder) {}; return }
+    val dms = remember(chans) { chans.filter { it.kind != "guild" } }
+    val ctx = LocalContext.current
+    Box(Modifier.fillMaxSize().background(C.bg)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Messages", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Row(
+                    Modifier.clip(RoundedCornerShape(20.dp)).background(C.side).clickable(onClick = onAddConvo).padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Add, null, tint = C.text, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add Chat", color = C.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Row(
+                Modifier.padding(horizontal = 12.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp)).background(C.side)
+                    .clickable(onClick = onSearch).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Search, null, tint = C.muted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Search", color = C.muted, fontSize = 15.sp)
+            }
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 88.dp)) {
+                items(dms, key = { it.id }) { c ->
+                    Box(Modifier.animateItem()) { ChannelRow(c, onClick = { onOpen(c.id) }, onLong = { copyId(ctx, c) }) }
+                }
+            }
+        }
+        // Discord's floating button, here for search
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(16.dp).size(56.dp).clip(CircleShape).background(C.blurple).clickable(onClick = onSearch),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Filled.ManageSearch, "Search messages", tint = Color.White) }
+    }
+}
+
+/** Asked once: which layout to use. Tabs is recommended. */
+@Composable
+fun LayoutChooser(onPick: (String) -> Unit) {
+    var pick by remember { mutableStateOf("tabs") }
+    androidx.compose.ui.window.Dialog(onDismissRequest = {}, properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = false)) {
+        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(C.bg).padding(20.dp)) {
+            Text("Choose a layout", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("You can change this later in You → Appearance.", color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+            LayoutOption("tabs", "Tabs", "Recommended", "Servers · Messages · Attachments · You at the bottom. Chats open full screen; swipe from the left to go back.", pick == "tabs") { pick = "tabs" }
+            Spacer(Modifier.height(10.dp))
+            LayoutOption("classic", "Classic panels", null, "Server rail and DMs side by side. Swipe the chat left and right to show the sidebar and profile.", pick == "classic") { pick = "classic" }
+            Spacer(Modifier.height(16.dp))
+            BigButton("Continue", Icons.Filled.Check) { onPick(pick) }
+        }
+    }
+}
+
+@Composable
+fun LayoutOption(key: String, title: String, badge: String?, body: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.side)
+            .border(2.dp, if (selected) C.blurple else Color.Transparent, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // little phone sketch of the layout
+        Box(Modifier.size(44.dp, 72.dp).clip(RoundedCornerShape(8.dp)).background(C.rail).padding(4.dp)) {
+            if (key == "tabs") {
+                Column(Modifier.fillMaxSize()) {
+                    repeat(4) { Box(Modifier.padding(vertical = 2.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.selected)) }
+                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { repeat(4) { Box(Modifier.size(5.dp).clip(CircleShape).background(C.muted)) } }
+                }
+            } else Row(Modifier.fillMaxSize()) {
+                Column(Modifier.width(9.dp)) { repeat(4) { Box(Modifier.padding(vertical = 2.dp).size(8.dp).clip(CircleShape).background(C.blurple)) } }
+                Spacer(Modifier.width(3.dp))
+                Column(Modifier.weight(1f)) { repeat(5) { Box(Modifier.padding(vertical = 2.dp).fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(C.selected)) } }
+            }
+        }
+        Column(Modifier.padding(start = 14.dp).weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = C.white, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (badge != null) Text(
+                    badge.uppercase(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(C.blurple).padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            Text(body, color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
 @Composable
 private fun BottomBar(current: String, onPick: (String) -> Unit) {
     Column(Modifier.background(C.rail)) {
         HorizontalDivider(color = C.divider.copy(alpha = 0.5f))
         Row(Modifier.fillMaxWidth().height(60.dp)) {
-            BottomItem("home", "Home", Icons.Filled.Forum, current, onPick)
-            BottomItem("media", "Media", Icons.Filled.PhotoLibrary, current, onPick)
+            if (Store.tabsLayout) {
+                BottomItem("servers", "Servers", Icons.Filled.Dns, current, onPick)
+                BottomItem("home", "Messages", Icons.Filled.ChatBubble, current, onPick)
+                BottomItem("media", "Attachments", Icons.Filled.Attachment, current, onPick)
+            } else {
+                BottomItem("home", "Home", Icons.Filled.Forum, current, onPick)
+                BottomItem("media", "Media", Icons.Filled.PhotoLibrary, current, onPick)
+            }
             BottomItem("settings", "You", null, current, onPick, onLong = { Store.showSwitcher = true })
         }
     }
@@ -596,15 +833,23 @@ internal fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?
 private fun Home(
     onOpen: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onImport: () -> Unit,
     onAddConvo: () -> Unit, onMedia: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit,
+    serversOnly: Boolean = false,
 ) {
     val chans = Store.channels
     if (Store.loaded && chans.isEmpty()) { EmptyState(onAddConvo, pickFiles, pickFolder, onSettings); return }
+    if (serversOnly && Store.loaded && chans.none { it.kind == "guild" }) {
+        Box(Modifier.fillMaxSize().background(C.bg).padding(32.dp), contentAlignment = Alignment.Center) {
+            Text("No server messages in this export.\nYour DMs are in the Messages tab.", color = C.muted, textAlign = TextAlign.Center)
+        }
+        return
+    }
 
     var guild by rememberSaveable { mutableStateOf(Store.lastGuild) }
     var find by rememberSaveable { mutableStateOf("") }
     val guilds = remember(chans) { chans.filter { it.kind == "guild" }.groupBy { it.guild ?: "Unknown server" } }
     val names = remember(guilds) { guilds.keys.sortedBy { it.lowercase() } }
     if (guild != null && guild !in guilds) guild = null
+    if (serversOnly && guild == null) guild = names.firstOrNull()
     val ctx = LocalContext.current
 
     Row(Modifier.fillMaxSize()) {
@@ -614,10 +859,12 @@ private fun Home(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            RailItem(guild == null, C.blurple, onClick = { guild = null; Store.rememberGuild(null) }) {
-                Icon(Icons.Filled.Forum, "Direct Messages", tint = Color.White)
+            if (!serversOnly) {
+                RailItem(guild == null, C.blurple, onClick = { guild = null; Store.rememberGuild(null) }) {
+                    Icon(Icons.Filled.Forum, "Direct Messages", tint = Color.White)
+                }
+                HorizontalDivider(Modifier.width(32.dp).padding(vertical = 2.dp), color = C.divider, thickness = 2.dp)
             }
-            HorizontalDivider(Modifier.width(32.dp).padding(vertical = 2.dp), color = C.divider, thickness = 2.dp)
             names.forEach { g ->
                 RailItem(guild == g, C.forName(g), onClick = { guild = g; Store.rememberGuild(g) }) {
                     Text(initials(g), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -720,7 +967,7 @@ private fun RailItem(selected: Boolean, color: Color, onClick: () -> Unit, conte
 }
 
 @Composable
-private fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
+internal fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val bg by androidx.compose.animation.animateColorAsState(
@@ -780,7 +1027,7 @@ private fun EditChannelDialog(c: Channel, onDone: () -> Unit) {
 }
 
 @Composable
-private fun EmptyState(onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit, onSettings: () -> Unit) {
+internal fun EmptyState(onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit, onSettings: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(C.bg).verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -882,7 +1129,7 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             anyWord = anyWord, onAnyWord = { anyWord = it },
         ) else TopBar(
             ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack, subtitle = ch?.username?.let { "@$it" },
-            navIcon = Icons.Filled.Menu, onTitle = onInfo,
+            navIcon = if (Store.tabsLayout) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Menu, onTitle = onInfo,
         ) {
             IconButton({ finding = true; tab = 0 }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
             IconButton(onInfo) { Icon(if (isGuild) Icons.Filled.Group else Icons.Filled.AccountCircle, "Profile", tint = C.muted) }

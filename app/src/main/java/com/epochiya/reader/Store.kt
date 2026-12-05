@@ -86,6 +86,11 @@ object Store {
     fun changeContrast(v: Float) { contrast = v; global.edit().putFloat("contrast", v).apply() }
     fun changeSaturation(v: Float) { saturation = v; global.edit().putFloat("saturation", v).apply() }
 
+    // ---- layout: "tabs" (recommended) or "classic" panels; null until the user has picked ----
+    var layout by mutableStateOf<String?>(null); private set
+    fun changeLayout(v: String) { layout = v; global.edit().putString("layout", v).apply() }
+    val tabsLayout get() = layout != "classic"
+
     // ---- app lock ----
     var lockMode by mutableStateOf("off"); private set      // off | pin | bio
     var lockAfter by mutableStateOf(0L); private set         // ms away before locking again
@@ -160,6 +165,7 @@ object Store {
         syncMotion = global.getBoolean("syncMotion", true)
         contrast = global.getFloat("contrast", 1f)
         saturation = global.getFloat("saturation", 1f)
+        layout = global.getString("layout", null)
         lockMode = global.getString("lock", "off") ?: "off"
         lockoutUntil = global.getLong("lockoutUntil", 0L)
         lockAfter = global.getLong("lockAfter", 0L)
