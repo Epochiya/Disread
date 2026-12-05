@@ -270,7 +270,7 @@ private fun ThemePage(onBack: () -> Unit) {
             }
         }
         if (Store.followSystem) Text(
-            "\\"Same as Device Theme\\" is on: in light mode Disread uses Light.", color = C.muted, fontSize = 13.sp,
+            "Same as Device Theme is on: in light mode Disread uses Light.", color = C.muted, fontSize = 13.sp,
             modifier = Modifier.padding(top = 16.dp),
         )
     }
@@ -341,7 +341,7 @@ private fun DataPage(onBack: () -> Unit, onImport: () -> Unit, pickIndex: () -> 
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
-            Store.setPhotoTree(uri)
+            Store.updatePhotoTree(uri)
         }
     }
     var confirmWipe by remember { mutableStateOf(false) }
@@ -372,7 +372,7 @@ private fun DataPage(onBack: () -> Unit, onImport: () -> Unit, pickIndex: () -> 
                 when { tree == null -> "No folder chosen"; Store.photosIndexing -> "Scanning…"; else -> "${"%,d".format(Store.photos.size)} photos found" },
                 Icons.Filled.PhotoLibrary,
             ) { pickPhotos.launch(null) }
-            if (tree != null) { GroupDivider(); NavRow("Stop using this folder", null, Icons.Filled.FolderOff) { Store.setPhotoTree(null) } }
+            if (tree != null) { GroupDivider(); NavRow("Stop using this folder", null, Icons.Filled.FolderOff) { Store.updatePhotoTree(null) } }
         }
         Group {
             Row(Modifier.fillMaxWidth().clickable { confirmWipe = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
