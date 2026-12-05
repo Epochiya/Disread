@@ -1309,7 +1309,10 @@ private fun AttachmentList(items: List<AttItem>, empty: String, showChat: Boolea
 
 @Composable
 private fun MediaScreen(onBack: (() -> Unit)?, onOpen: (String, Long) -> Unit) {
-    var tab by rememberSaveable { mutableStateOf(0) }
+    val pager = androidx.compose.foundation.pager.rememberPagerState { 2 }
+    val tab = pager.currentPage
+    val pageScope = rememberCoroutineScope()
+    fun setTab(n: Int) { pageScope.launch { if (Store.noMotion) pager.scrollToPage(n) else pager.animateScrollToPage(n) } }
     var all by remember { mutableStateOf<List<AttItem>?>(null) }
     LaunchedEffect(Store.channels) { all = withContext(Dispatchers.IO) { Store.db.allAttachments() } }
     val spoilers = remember(all) { all.orEmpty().filter { isSpoiler(it) } }
@@ -1321,15 +1324,17 @@ private fun MediaScreen(onBack: (() -> Unit)?, onOpen: (String, Long) -> Unit) {
             return@Column
         }
         TabRow(selectedTabIndex = tab, containerColor = C.bg, contentColor = C.white, divider = { HorizontalDivider(color = C.rail) }) {
-            Tab(tab == 0, { tab = 0 }, text = { Text("Attachments ${l.size}", maxLines = 1) }, unselectedContentColor = C.muted)
-            Tab(tab == 1, { tab = 1 }, text = { Text("Spoilers ${spoilers.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+            Tab(tab == 0, { setTab(0) }, text = { Text("Attachments ${l.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+            Tab(tab == 1, { setTab(1) }, text = { Text("Spoilers ${spoilers.size}", maxLines = 1) }, unselectedContentColor = C.muted)
         }
-        AttachmentList(
-            if (tab == 0) l else spoilers,
-            empty = if (tab == 0) "No attachments yet" else "No spoiler attachments",
-            showChat = true,
-            onJump = { onOpen(it.channel, it.msg.id) },
-        )
+        androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
+            AttachmentList(
+                if (page == 0) l else spoilers,
+                empty = if (page == 0) "No attachments yet" else "No spoiler attachments",
+                showChat = true,
+                onJump = { onOpen(it.channel, it.msg.id) },
+            )
+        }
     }
 }
 
