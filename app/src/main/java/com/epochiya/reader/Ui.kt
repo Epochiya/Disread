@@ -432,6 +432,7 @@ private fun TabsShell(
             var shown by remember { mutableStateOf(chat) }
             if (chat != null) shown = chat
             val id = shown ?: return@AnimatedVisibility
+            val pages = key(id) { androidx.compose.foundation.pager.rememberPagerState(initialPage = Store.tab(id)) { 3 } }
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { translationX = drag.value * w; shadowElevation = if (drag.value > 0f) 24f else 0f }
@@ -452,8 +453,16 @@ private fun TabsShell(
                                 if (mode == 0) {
                                     dx += d.x; dy += d.y
                                     val sideways = kotlin.math.abs(dx) > slop * 0.6f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 0.8f
-                                    if (sideways) mode = if (panelOpen || dx < 0) 2 else 1
-                                    else if (kotlin.math.abs(dy) > slop * 2.5f) break
+                                    if (sideways) {
+                                        // Between pages the pager moves; past the first page we go back, past the last the panel opens.
+                                        mode = when {
+                                            panelOpen -> 2
+                                            dx > 0 && pages.currentPage == 0 && pages.currentPageOffsetFraction == 0f -> 1
+                                            dx < 0 && pages.currentPage == 2 && pages.currentPageOffsetFraction == 0f -> 2
+                                            else -> -1
+                                        }
+                                        if (mode == -1) break
+                                    } else if (kotlin.math.abs(dy) > slop * 2.5f) break
                                 }
                                 if (mode != 0) {
                                     c.consume()
@@ -474,7 +483,7 @@ private fun TabsShell(
             ) {
                 ChatScreen(
                     id, jump, onJumpHandled = onJumpHandled, onBack = closeChat,
-                    onSearch = onSearchChat, onInfo = { showInfo(true) },
+                    onSearch = onSearchChat, onInfo = { showInfo(true) }, pagerState = pages,
                 )
                 if (infoPos.value < 0.999f) {
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f * (1f - infoPos.value)))
@@ -1074,7 +1083,10 @@ internal fun EmptyState(onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolde
 // ---------------------------------------------------------------- chat
 
 @Composable
-private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onBack: () -> Unit, onSearch: () -> Unit, onInfo: () -> Unit) {
+private fun ChatScreen(
+    id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onBack: () -> Unit, onSearch: () -> Unit, onInfo: () -> Unit,
+    pagerState: androidx.compose.foundation.pager.PagerState? = null,
+) {
     val ch = Store.channels.firstOrNull { it.id == id }
     var msgs by remember(id) { mutableStateOf<List<Msg>?>(null) }
     LaunchedEffect(id) { msgs = withContext(Dispatchers.IO) { Store.db.messages(id) } }
@@ -1091,13 +1103,17 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
     var editing by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
-    var tab by rememberSaveable(id) { mutableStateOf(Store.tab(id)) }  // 0 messages, 1 attachments, 2 spoilers
+    // Messages / Attachments / Spoilers are swipeable pages, like Discord's tabs.
+    val tabScope = rememberCoroutineScope()
+    val pager = pagerState ?: androidx.compose.foundation.pager.rememberPagerState(initialPage = Store.tab(id)) { 3 }
+    val tab = pager.currentPage
     LaunchedEffect(tab) { Store.saveTab(id, tab) }
+    fun setTab(n: Int) { tabScope.launch { if (Store.noMotion) pager.scrollToPage(n) else pager.animateScrollToPage(n) } }
     val scope = rememberCoroutineScope()
     var sheetFor by remember { mutableStateOf<Msg?>(null) }
     val atts = remember(msgs) { msgs.orEmpty().flatMap { m -> m.attachments.map { AttItem(m, it, id) } } }
     val spoilers = remember(atts) { atts.filter { isSpoiler(it) } }
-    fun jumpToMsg(mid: Long) { tab = 0; indexOf[mid]?.let { pendingIndex = it; highlight = mid } }
+    fun jumpToMsg(mid: Long) { setTab(0); indexOf[mid]?.let { pendingIndex = it; highlight = mid } }
     fun goTo(p: Int) {
         val id = hits.getOrNull(p) ?: return
         pos = p
@@ -1115,7 +1131,7 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
         val l = msgs ?: return@LaunchedEffect
         if (jumpTo != null) {
             val i = l.indexOfFirst { it.id == jumpTo }
-            if (i >= 0) { tab = 0; state.scrollToItem(i); highlight = jumpTo }
+            if (i >= 0) { pager.scrollToPage(0); state.scrollToItem(i); highlight = jumpTo }
             onJumpHandled()
         } else Store.pos(id)?.let { (mid, off) ->
             // back where you left off
@@ -1142,7 +1158,7 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             ch?.name ?: "", prefix = if (isGuild) "#" else "@", onBack = onBack, subtitle = ch?.username?.let { "@$it" },
             navIcon = if (Store.tabsLayout) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Menu, onTitle = onInfo,
         ) {
-            IconButton({ finding = true; tab = 0 }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
+            IconButton({ finding = true; setTab(0) }) { Icon(Icons.Filled.Search, "Find in this chat", tint = C.muted) }
             IconButton(onInfo) { Icon(if (isGuild) Icons.Filled.Group else Icons.Filled.AccountCircle, "Profile", tint = C.muted) }
             Box {
                 IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More", tint = C.muted) }
@@ -1171,37 +1187,44 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
             selectedTabIndex = tab, containerColor = C.bg, contentColor = C.white,
             divider = { HorizontalDivider(color = C.rail) },
         ) {
-            Tab(tab == 0, { tab = 0 }, text = { Text("Messages") }, unselectedContentColor = C.muted)
-            Tab(tab == 1, { tab = 1 }, text = { Text("Attachments ${atts.size}", maxLines = 1) }, unselectedContentColor = C.muted)
-            Tab(tab == 2, { tab = 2 }, text = { Text("Spoilers ${spoilers.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+            Tab(tab == 0, { setTab(0) }, text = { Text("Messages") }, unselectedContentColor = C.muted)
+            Tab(tab == 1, { setTab(1) }, text = { Text("Attachments ${atts.size}", maxLines = 1) }, unselectedContentColor = C.muted)
+            Tab(tab == 2, { setTab(2) }, text = { Text("Spoilers ${spoilers.size}", maxLines = 1) }, unselectedContentColor = C.muted)
         }
-        if (l != null && tab != 0 && !finding) AttachmentList(
-            if (tab == 1) atts else spoilers,
-            empty = if (tab == 1) "No attachments in this chat" else "No spoiler attachments in this chat",
-            onJump = { jumpToMsg(it.msg.id) },
-        ) else when {
-            l == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
-            l.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No messages", color = C.muted) }
-            else -> Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(
-                    Modifier.fillMaxSize(), state = state, reverseLayout = true,
-                    contentPadding = PaddingValues(bottom = 12.dp),
-                ) {
-                    items(l.size, key = { l[it].id }) { i ->
-                        val m = l[i]
-                        val older = l.getOrNull(i + 1)
-                        val newDay = older == null || Fmt.day(older.ts) != Fmt.day(m.ts)
-                        val start = newDay || m.ts - older!!.ts > 7 * 60_000
-                        Column {
-                            if (newDay) DateDivider(m.ts)
-                            MessageRow(m, start, highlight == m.id, if (finding) fq else "", onLong = { sheetFor = m })
+        if (l == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
+        else androidx.compose.foundation.pager.HorizontalPager(
+            pager, Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = !finding, beyondViewportPageCount = 1,
+        ) { page ->
+            when (page) {
+                1, 2 -> AttachmentList(
+                    if (page == 1) atts else spoilers,
+                    empty = if (page == 1) "No attachments in this chat" else "No spoiler attachments in this chat",
+                    onJump = { jumpToMsg(it.msg.id) },
+                )
+                else -> Column(Modifier.fillMaxSize()) {
+                    if (l.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No messages", color = C.muted) }
+                    else Box(Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(
+                            Modifier.fillMaxSize(), state = state, reverseLayout = true,
+                            contentPadding = PaddingValues(bottom = 12.dp),
+                        ) {
+                            items(l.size, key = { l[it].id }) { i ->
+                                val m = l[i]
+                                val older = l.getOrNull(i + 1)
+                                val newDay = older == null || Fmt.day(older.ts) != Fmt.day(m.ts)
+                                val start = newDay || m.ts - older!!.ts > 7 * 60_000
+                                Column {
+                                    if (newDay) DateDivider(m.ts)
+                                    MessageRow(m, start, highlight == m.id, if (finding) fq else "", onLong = { sheetFor = m })
+                                }
+                            }
+                            item { ChatIntro(ch) }
                         }
                     }
-                    item { ChatIntro(ch) }
+                    if (!finding) Composer(ch)
                 }
             }
         }
-        if (l != null && tab == 0 && !finding) Composer(ch)
     }
 
     sheetFor?.let { m -> MessageSheet(m) { sheetFor = null } }
