@@ -156,6 +156,15 @@ fun App() {
         )
     }
     if (addConvo) AddConversationDialog { addConvo = false }
+    Store.importReport?.let { r ->
+        AlertDialog(
+            onDismissRequest = { Store.importReport = null },
+            containerColor = C.bg,
+            title = { Text("Import report", color = C.white) },
+            text = { Text(r, color = C.text) },
+            confirmButton = { TextButton({ Store.importReport = null }) { Text("OK") } },
+        )
+    }
 }
 
 @Composable

@@ -2,10 +2,10 @@ package com.epochiya.reader
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.JsonReader
 import android.util.JsonToken
-import androidx.documentfile.provider.DocumentFile
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -28,6 +28,10 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     private val fileNames = HashMap<String, String>()
     private val writer = db.Writer()
     private var total = 0
+    var foldersSeen = 0; private set
+    var filesSeen = 0; private set
+    var failures = 0; private set
+    var firstError: String? = null; private set
 
     /** Returns (chats, messages) imported. */
     fun importFiles(uris: List<Uri>): Pair<Int, Int> {
@@ -64,33 +68,57 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     fun importIndex(u: Uri) { open(u) { readIndex(it, displayName(u) ?: "index.json") } }
 
     fun importTree(tree: Uri): Pair<Int, Int> {
-        val root = DocumentFile.fromTreeUri(ctx, tree) ?: return 0 to 0
-        walk(root, 0)
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        walk(tree, rootId, rootName(tree, rootId), 0)
         return finish()
     }
 
-    private fun walk(dir: DocumentFile, depth: Int) {
-        val kids = dir.listFiles()
-        val hasIndex = kids.firstOrNull { it.isFile && it.name.equals("index.json", true) }
-        val msgFile = kids.firstOrNull { it.isFile && (it.name.equals("messages.json", true) || it.name.equals("messages.csv", true)) }
-        when {
-            hasIndex != null -> {
-                open(hasIndex.uri) { readIndex(it, "index.json (folder)") }
-                kids.filter { it.isDirectory }.forEach { channelDir(it) }
-            }
-            msgFile != null -> channelDir(dir)
-            depth < 3 -> kids.filter { it.isDirectory }.forEach { walk(it, depth + 1) }
+    private class Doc(val id: String, val name: String, val dir: Boolean)
+
+    private fun children(tree: Uri, docId: String): List<Doc> {
+        val out = ArrayList<Doc>()
+        ctx.contentResolver.query(
+            DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId),
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+            null, null, null,
+        )?.use { c ->
+            while (c.moveToNext()) out += Doc(c.getString(0), c.getString(1) ?: "", c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR)
         }
+        return out
     }
 
-    private fun channelDir(dir: DocumentFile) {
-        val id = (dir.name ?: return).removePrefix("c")
-        for (f in dir.listFiles()) {
-            when (f.name?.lowercase()) {
-                "channel.json" -> open(f.uri) { readChannel(it, id) }
-                "messages.json" -> open(f.uri) { readMessages(it, id) }
-                "messages.csv" -> open(f.uri) { readCsv(it, id) }
+    private fun rootName(tree: Uri, id: String): String =
+        ctx.contentResolver.query(
+            DocumentsContract.buildDocumentUriUsingTree(tree, id), arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null,
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: id.substringAfterLast('/').substringAfterLast(':')
+
+    private fun walk(tree: Uri, docId: String, dirName: String, depth: Int) {
+        if (depth > 6) return
+        val kids = children(tree, docId)
+        foldersSeen++
+        filesSeen += kids.count { !it.dir }
+        fun uri(d: Doc) = DocumentsContract.buildDocumentUriUsingTree(tree, d.id)
+        kids.firstOrNull { !it.dir && it.name.equals("index.json", true) }?.let { d ->
+            safe(d.name) { open(uri(d)) { readIndex(it, "index.json ($dirName)") } }
+        }
+        val msgFile = kids.firstOrNull { !it.dir && (it.name.equals("messages.json", true) || it.name.equals("messages.csv", true)) }
+        if (msgFile != null) {
+            val id = dirName.removePrefix("c")
+            kids.firstOrNull { !it.dir && it.name.equals("channel.json", true) }?.let { d ->
+                safe("$dirName/channel.json") { open(uri(d)) { readChannel(it, id) } }
             }
+            safe("$dirName/${msgFile.name}") {
+                open(uri(msgFile)) { if (msgFile.name.endsWith(".csv", true)) readCsv(it, id) else readMessages(it, id) }
+            }
+        }
+        for (d in kids) if (d.dir) walk(tree, d.id, d.name, depth + 1)
+    }
+
+    /** Keeps going when one file is broken; remembers what went wrong. */
+    private fun safe(what: String, block: () -> Unit) {
+        try { block() } catch (e: Exception) {
+            failures++
+            if (firstError == null) firstError = "$what: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
@@ -106,13 +134,14 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
                 if (i < 0) continue
                 val rest = segs.drop(i + 1)
                 when {
-                    rest.size == 1 && rest[0].equals("index.json", true) -> readIndex(keep, "index.json (package)")
+                    rest.size == 1 && rest[0].equals("index.json", true) -> safe(e.name) { readIndex(keep, "index.json (package)") }
                     rest.size == 2 -> {
                         val id = rest[0].removePrefix("c")
+                        filesSeen++
                         when (rest[1].lowercase()) {
-                            "channel.json" -> readChannel(keep, id)
-                            "messages.json" -> readMessages(keep, id)
-                            "messages.csv" -> readCsv(keep, id)
+                            "channel.json" -> safe(e.name) { readChannel(keep, id) }
+                            "messages.json" -> safe(e.name) { readMessages(keep, id) }
+                            "messages.csv" -> safe(e.name) { readCsv(keep, id) }
                         }
                     }
                 }
@@ -123,7 +152,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
     // ---- parsers ----
 
     private fun readIndex(input: InputStream, label: String) {
-        val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        val r = json(input)
         val map = HashMap<String, String>()
         r.beginObject()
         while (r.hasNext()) {
@@ -137,7 +166,7 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
 
     /** Returns the channel id from the file (or [dirId]). */
     private fun readChannel(input: InputStream, dirId: String?): String? {
-        val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        val r = json(input)
         var fileId: String? = null
         var type = ""; var name: String? = null; var guild: String? = null
         r.beginObject()
@@ -179,16 +208,22 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
 
     private fun readMessages(input: InputStream, id: String) {
         begin(id)
-        val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+        val r = json(input)
         writer.tx {
+            if (r.peek() == JsonToken.BEGIN_OBJECT) {
+                // some exports wrap the list: {"messages": [...]}
+                r.beginObject()
+                while (r.hasNext()) { r.nextName(); if (r.peek() == JsonToken.BEGIN_ARRAY) break else r.skipValue() }
+            }
             r.beginArray()
             while (r.hasNext()) {
+                if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); continue }
                 var ts = ""; var content = ""; var att = ""
                 r.beginObject()
                 while (r.hasNext()) {
                     when (r.nextName().lowercase()) {
-                        "timestamp" -> ts = r.str()
-                        "contents", "content" -> content = r.str()
+                        "timestamp", "date" -> ts = r.str()
+                        "contents", "content", "message" -> content = r.str()
                         "attachments" -> att = r.str()
                         else -> r.skipValue()
                     }
@@ -240,6 +275,14 @@ class Importer(private val ctx: Context, private val db: Db, private val progres
         ctx.contentResolver.query(u, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
         } ?: 0L
+
+    private fun json(input: InputStream): JsonReader {
+        val b = if (input.markSupported()) input else input.buffered()
+        b.mark(3)
+        val bom = ByteArray(3); val n = b.read(bom)
+        if (!(n == 3 && bom[0] == 0xEF.toByte() && bom[1] == 0xBB.toByte() && bom[2] == 0xBF.toByte())) b.reset()
+        return JsonReader(InputStreamReader(b, Charsets.UTF_8)).apply { isLenient = true }
+    }
 
     private fun JsonReader.str(): String = when (peek()) {
         JsonToken.NULL -> { nextNull(); "" }

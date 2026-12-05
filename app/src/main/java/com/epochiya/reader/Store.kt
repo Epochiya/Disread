@@ -130,15 +130,26 @@ object Store {
 
     fun skipIndexStep() { skipIndex = true; prefs.edit().putBoolean("skipIndex", true).apply() }
 
+    var importReport by mutableStateOf<String?>(null)
+
     private fun runImport(block: (Importer) -> Pair<Int, Int>) = scope.launch {
         if (importStatus != null) return@launch
         importStatus = "Reading…"
         try {
+            var imp: Importer? = null
             val (chats, msgs) = withContext(Dispatchers.IO) {
-                block(Importer(app, db) { s -> scope.launch { importStatus = s } })
+                val i = Importer(app, db) { s -> scope.launch { importStatus = s } }
+                imp = i
+                block(i)
             }
             reload()
-            toast(if (chats == 0 && msgs == 0) "No messages imported" else "Imported ${"%,d".format(msgs)} messages in $chats chats")
+            val i = imp!!
+            val problems = if (i.failures > 0) "\n\n${i.failures} file(s) couldn't be read. First problem:\n${i.firstError}" else ""
+            if (chats == 0 || i.failures > 0) importReport =
+                (if (chats == 0) "No messages were imported." else "Imported ${"%,d".format(msgs)} messages in $chats chats.") +
+                "\n\nLooked through ${i.foldersSeen} folder(s) and ${i.filesSeen} file(s). " +
+                "Reader looks for folders that contain messages.json (or messages.csv)." + problems
+            else toast(if (chats == 0 && msgs == 0) "No messages imported" else "Imported ${"%,d".format(msgs)} messages in $chats chats")
         } catch (e: Exception) {
             reload()
             toast("Import failed: ${e.message ?: e.javaClass.simpleName}")
