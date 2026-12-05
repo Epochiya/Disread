@@ -27,12 +27,13 @@ data class SearchFilters(
 data class Hit(val id: Long, val channel: String, val ts: Long, val content: String)
 
 /** Everything lives in one private SQLite file, with an FTS index for search. */
-class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file, null, 3) {
+class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file, null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE channels(id TEXT PRIMARY KEY, kind TEXT NOT NULL, guild TEXT, chname TEXT, custom TEXT, recipients TEXT, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT, global TEXT, nick TEXT)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+        db.execSQL("CREATE TABLE pins(msg_id INTEGER PRIMARY KEY, pinned_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE indexes(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, count INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE names(id TEXT NOT NULL, label TEXT NOT NULL, src INTEGER NOT NULL, PRIMARY KEY(id, src))")
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, ts INTEGER NOT NULL, content TEXT NOT NULL, attachments TEXT NOT NULL)")
@@ -50,15 +51,37 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) {
+            listOf("pins", "users", "meta", "channels", "messages", "fts", "indexes", "names").forEach { db.execSQL("DROP TABLE IF EXISTS $it") }
+            onCreate(db); return
+        }
+        // keep imported chats; add what's new
         if (old == 2) {
-            // keep imported chats; add what's new
             db.execSQL("ALTER TABLE channels ADD COLUMN recipients TEXT")
             db.execSQL("CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT, global TEXT, nick TEXT)")
             db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
-            return
         }
-        listOf("users", "meta", "channels", "messages", "fts", "indexes", "names").forEach { db.execSQL("DROP TABLE IF EXISTS $it") }
-        onCreate(db)
+        if (old <= 3) db.execSQL("CREATE TABLE IF NOT EXISTS pins(msg_id INTEGER PRIMARY KEY, pinned_at INTEGER NOT NULL)")
+    }
+
+    // ---- pinned messages ----
+    fun pinnedIds(): Set<Long> = readableDatabase.rawQuery("SELECT msg_id FROM pins", null).use { c ->
+        val s = HashSet<Long>(); while (c.moveToNext()) s += c.getLong(0); s
+    }
+    fun pin(id: Long) { writableDatabase.insertWithOnConflict("pins", null, ContentValues().apply { put("msg_id", id); put("pinned_at", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_IGNORE) }
+    fun unpin(id: Long) { writableDatabase.delete("pins", "msg_id=?", arrayOf(id.toString())) }
+    /** Pinned messages that still exist, newest pin first. */
+    fun pinned(): List<AttItem> {
+        val out = ArrayList<AttItem>()
+        readableDatabase.rawQuery(
+            "SELECT m.id, m.channel, m.ts, m.content, m.attachments FROM pins p JOIN messages m ON m.id = p.msg_id ORDER BY p.pinned_at DESC", null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val a = c.getString(4)
+                out += AttItem(Msg(c.getLong(0), c.getLong(2), c.getString(3), if (a.isEmpty()) emptyList() else a.split('\n')), "", c.getString(1))
+            }
+        }
+        return out
     }
 
     fun channels(): List<Channel> {
@@ -284,7 +307,7 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
         val w = writableDatabase
         w.execSQL("DELETE FROM fts"); w.execSQL("DELETE FROM messages"); w.execSQL("DELETE FROM channels")
         w.execSQL("DELETE FROM names"); w.execSQL("DELETE FROM indexes")
-        w.execSQL("DELETE FROM users"); w.execSQL("DELETE FROM meta")
+        w.execSQL("DELETE FROM users"); w.execSQL("DELETE FROM meta"); w.execSQL("DELETE FROM pins")
         w.execSQL("VACUUM")
     }
 

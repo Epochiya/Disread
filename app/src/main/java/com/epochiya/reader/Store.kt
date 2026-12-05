@@ -31,6 +31,7 @@ object Store {
     var viewing by mutableStateOf<Uri?>(null)
     var showSwitcher by mutableStateOf(false)
     var browsePhotos by mutableStateOf(false)
+    var showPins by mutableStateOf(false)
 
     // ---- crash report: saved only on this phone, shown on the next launch ----
     var lastCrash by mutableStateOf<String?>(null); private set
@@ -284,7 +285,16 @@ object Store {
         app.getSharedPreferences("settings${suffix(id)}", Context.MODE_PRIVATE).getString("name", "You") ?: "You"
     fun profileAvatar(id: String): ImageBitmap? = Images.decodeFile(File(app.filesDir, "avatar${suffix(id)}.png"))
 
+    var pins by mutableStateOf<Set<Long>>(emptySet()); private set
+    fun togglePin(id: Long) = scope.launch {
+        val on = id !in pins
+        withContext(Dispatchers.IO) { if (on) db.pin(id) else db.unpin(id) }
+        pins = withContext(Dispatchers.IO) { db.pinnedIds() }
+        toast(if (on) "Message pinned" else "Message unpinned")
+    }
+
     suspend fun reload() {
+        pins = withContext(Dispatchers.IO) { db.pinnedIds() }
         channels = withContext(Dispatchers.IO) { db.channels() }
         indexes = withContext(Dispatchers.IO) { db.indexes() }
         friends = withContext(Dispatchers.IO) { db.users().size }

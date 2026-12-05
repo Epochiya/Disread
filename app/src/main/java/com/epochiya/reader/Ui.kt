@@ -128,6 +128,8 @@ fun App() {
     var searching by rememberSaveable { mutableStateOf(false) }
     var searchFromChat by rememberSaveable { mutableStateOf(false) }
     var fromSearch by rememberSaveable { mutableStateOf(false) }   // back from a result returns to search
+    var pinsOpen by rememberSaveable { mutableStateOf(false) }
+    var fromPins by rememberSaveable { mutableStateOf(false) }      // back from a pinned message returns to Pinned
     val search = rememberSaveable(saver = SearchState.Saver) { SearchState() }
     var importMenu by remember { mutableStateOf(false) }
     var addConvo by remember { mutableStateOf(false) }
@@ -164,18 +166,19 @@ fun App() {
     fun settle(to: Float, v: Float = 0f) = scope.launch { if (Store.noMotion) panel.snapTo(to) else panel.animateTo(to, springSpec, v) }
 
     fun openChat(id: String, at: Long?) {
-        fromSearch = false
+        fromSearch = false; fromPins = false
         if (chat != id) jump = at else if (at != null) jump = at
         chat = id; Store.rememberChat(id); searching = false; settle(0f)
     }
 
-    androidx.activity.compose.BackHandler(enabled = Store.tabsLayout && (searching || tab != "home")) {
-        if (searching) searching = false else tab = "home"
+    androidx.activity.compose.BackHandler(enabled = Store.tabsLayout && (searching || pinsOpen || tab != "home")) {
+        if (searching) searching = false else if (pinsOpen) pinsOpen = false else tab = "home"
     }
     androidx.activity.compose.BackHandler(enabled = !Store.tabsLayout && (searching || (chat != null && panel.targetValue != 1f) || tab != "home")) {
         when {
             searching -> searching = false
             fromSearch && chat != null && panel.targetValue == 0f -> { fromSearch = false; searching = true }
+            fromPins && chat != null && panel.targetValue == 0f -> { fromPins = false; Store.showPins = true }
             chat != null && panel.targetValue != 1f -> settle(if (panel.targetValue < 0f) 0f else 1f)
             else -> tab = "home"
         }
@@ -193,13 +196,17 @@ fun App() {
         }
         if (Store.tabsLayout) {
             TabsShell(
-                tab = tab, onTab = { tab = it }, chat = chat, jump = jump,
+                tab = tab, onTab = { tab = it; pinsOpen = false }, chat = chat, jump = jump,
                 onJumpHandled = { jump = null },
                 openChat = { id, at -> openChat(id, at) },
-                closeChat = {
+                closeChat = { swiped ->
                     if (fromSearch) { fromSearch = false; searching = true }
+                    // Back returns to Pinned; swiping the chat away goes to the DM list.
+                    if (fromPins) { fromPins = false; if (swiped) pinsOpen = false }
                     chat = null; Store.rememberChat(null)
                 },
+                pinsOpen = pinsOpen, onPins = { pinsOpen = it },
+                openPinned = { c, id -> openChat(c, id); fromPins = true },
                 onSearchAll = { searchFromChat = false; search.reset(); searching = true },
                 onSearchChat = { searchFromChat = true; search.reset(); searching = true },
                 onImport = { importMenu = true }, onAddConvo = { addConvo = true },
@@ -322,7 +329,11 @@ fun App() {
                 ChatScreen(
                     ch, jump,
                     onJumpHandled = { jump = null },
-                    onBack = { if (fromSearch) { fromSearch = false; searching = true } else settle(1f) },
+                    onBack = {
+                        if (fromSearch) { fromSearch = false; searching = true }
+                        else if (fromPins) { fromPins = false; Store.showPins = true }
+                        else settle(1f)
+                    },
                     onSearch = { searchFromChat = true; search.reset(); searching = true },
                     onInfo = { settle(-1f) },
                 )
@@ -352,6 +363,10 @@ fun App() {
         }
         if (Store.browsing) FileBrowser { Store.browsing = false; Store.browsePhotos = false }
         Store.importStatus?.let { ImportOverlay(it) }
+        if (Store.showPins) {
+            androidx.activity.compose.BackHandler { Store.showPins = false }
+            PinsScreen(onBack = { Store.showPins = false }, onOpen = { c, id -> Store.showPins = false; openChat(c, id); fromPins = true })
+        }
         Store.viewing?.let { ImageViewer(it) { Store.viewing = null } }
         if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
     }
@@ -389,9 +404,10 @@ fun App() {
 @Composable
 private fun TabsShell(
     tab: String, onTab: (String) -> Unit, chat: String?, jump: Long?, onJumpHandled: () -> Unit,
-    openChat: (String, Long?) -> Unit, closeChat: () -> Unit,
+    openChat: (String, Long?) -> Unit, closeChat: (swiped: Boolean) -> Unit,
     onSearchAll: () -> Unit, onSearchChat: () -> Unit, onImport: () -> Unit, onAddConvo: () -> Unit,
     pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit,
+    pinsOpen: Boolean = false, onPins: (Boolean) -> Unit = {}, openPinned: (String, Long) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     // chat position while swiping back (0 = open, 1 = gone) and the side panel (0 = open, 1 = hidden)
@@ -400,7 +416,7 @@ private fun TabsShell(
     val springSpec = androidx.compose.animation.core.spring<Float>(dampingRatio = 1f, stiffness = 500f)
     LaunchedEffect(chat) { if (chat != null) { drag.snapTo(0f); infoPos.snapTo(1f) } }
     fun showInfo(open: Boolean) = scope.launch { if (Store.noMotion) infoPos.snapTo(if (open) 0f else 1f) else infoPos.animateTo(if (open) 0f else 1f, springSpec) }
-    androidx.activity.compose.BackHandler(enabled = chat != null) { if (infoPos.targetValue < 1f) showInfo(false) else closeChat() }
+    androidx.activity.compose.BackHandler(enabled = chat != null) { if (infoPos.targetValue < 1f) showInfo(false) else closeChat(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat()
@@ -437,11 +453,23 @@ private fun TabsShell(
                         )
                         "media" -> MediaScreen(onBack = null, onOpen = { c, id -> openChat(c, id) })
                         "settings" -> SettingsScreen(onBack = null, onImport = onImport, pickIndex = pickIndex)
-                        else -> MessagesTab(onOpen = { openChat(it, null) }, onSearch = onSearchAll, onAddConvo = onAddConvo, pickFiles = pickFiles, pickFolder = pickFolder)
+                        else -> MessagesTab(
+                            onOpen = { openChat(it, null) }, onSearch = onSearchAll, onAddConvo = onAddConvo,
+                            pickFiles = pickFiles, pickFolder = pickFolder, onPins = { onPins(true) },
+                        )
                     }
                 }
             }
             BottomBar(tab, onTab)
+        }
+
+        // Pinned Messages sits under the chat, so backing out of a pinned chat lands here.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = pinsOpen,
+            enter = androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(240)) { it },
+            exit = androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(200)) { it },
+        ) {
+            PinsScreen(onBack = { onPins(false) }, onOpen = openPinned)
         }
 
         androidx.compose.animation.AnimatedVisibility(
@@ -495,7 +523,7 @@ private fun TabsShell(
                             }
                             val v = tracker.calculateVelocity().x / w
                             if (mode == 1) {
-                                if (v > 0.35f || drag.value > 0.3f) scope.launch { drag.animateTo(1f, androidx.compose.animation.core.tween(160)); closeChat() }
+                                if (v > 0.35f || drag.value > 0.3f) scope.launch { drag.animateTo(1f, androidx.compose.animation.core.tween(160)); closeChat(true) }
                                 else scope.launch { drag.animateTo(0f, springSpec) }
                             } else if (mode == 2) {
                                 val open = when { v < -0.35f -> true; v > 0.35f -> false; else -> infoPos.value < 0.7f }
@@ -505,7 +533,7 @@ private fun TabsShell(
                     }
             ) {
                 ChatScreen(
-                    id, jump, onJumpHandled = onJumpHandled, onBack = closeChat,
+                    id, jump, onJumpHandled = onJumpHandled, onBack = { closeChat(false) },
                     onSearch = onSearchChat, onInfo = { showInfo(true) }, pagerState = pages,
                 )
                 if (infoPos.value < 0.999f) {
@@ -527,7 +555,7 @@ private fun TabsShell(
 
 /** The Messages tab: Discord's full-width DM list. */
 @Composable
-private fun MessagesTab(onOpen: (String) -> Unit, onSearch: () -> Unit, onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit) {
+private fun MessagesTab(onOpen: (String) -> Unit, onSearch: () -> Unit, onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit, onPins: () -> Unit = {}) {
     val chans = Store.channels
     if (Store.loaded && chans.isEmpty()) { EmptyState(onAddConvo, pickFiles, pickFolder) {}; return }
     val dms = remember(chans, Store.dmSort) { sortDms(chans.filter { it.kind != "guild" }) }
@@ -557,6 +585,7 @@ private fun MessagesTab(onOpen: (String) -> Unit, onSearch: () -> Unit, onAddCon
             }
             Spacer(Modifier.height(6.dp))
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 88.dp)) {
+                item(key = "pins") { PinnedRow(onPins) }
                 items(dms, key = { it.id }) { c ->
                     Box(Modifier.animateItem()) { ChannelRow(c, onClick = { onOpen(c.id) }, onLong = { copyId(ctx, c) }) }
                 }
@@ -567,6 +596,84 @@ private fun MessagesTab(onOpen: (String) -> Unit, onSearch: () -> Unit, onAddCon
             Modifier.align(Alignment.BottomEnd).padding(16.dp).size(56.dp).clip(CircleShape).background(C.blurple).clickable(onClick = onSearch),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Filled.ManageSearch, "Search messages", tint = Color.White) }
+    }
+}
+
+/** "Pinned Messages" entry at the top of the DM list. */
+@Composable
+private fun PinnedRow(onClick: () -> Unit) {
+    val n = Store.pins.size
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(C.blurple), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.PushPin, null, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text("Pinned Messages", color = C.white, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (n == 0) "Long-press a message to pin it" else "$n pinned", color = C.muted, fontSize = 13.sp)
+        }
+        Icon(Icons.Filled.ChevronRight, null, tint = C.muted)
+    }
+}
+
+@Composable
+private fun PinsScreen(onBack: () -> Unit, onOpen: (String, Long) -> Unit) {
+    var list by remember { mutableStateOf<List<AttItem>?>(null) }
+    LaunchedEffect(Store.pins) { list = withContext(Dispatchers.IO) { Store.db.pinned() } }
+    val names = remember(Store.channels) { Store.channels.associateBy { it.id } }
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        TopBar("Pinned Messages", onBack = onBack, subtitle = list?.let { "${it.size} pinned" })
+        val l = list
+        when {
+            l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.blurple) }
+            l.isEmpty() -> Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Icon(Icons.Filled.PushPin, null, tint = C.muted, modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("No pinned messages yet", color = C.white, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Long-press any message and tap Pin Message.", color = C.muted, textAlign = TextAlign.Center)
+            }
+            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                items(l, key = { it.msg.id }) { p ->
+                    val c = names[p.channel]
+                    Column(
+                        Modifier.fillMaxWidth().animateItem().combinedClickable(
+                            onClick = { onOpen(p.channel, p.msg.id) }, onLongClick = { Store.togglePin(p.msg.id) },
+                        ).padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.PushPin, null, tint = C.blurple, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                (if (c?.kind == "guild") "#" else "@") + (c?.name ?: "?") + (c?.guild?.let { " · $it" } ?: ""),
+                                color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(Modifier.padding(top = 6.dp)) {
+                            Avatar(Store.name, 36.dp, Store.avatar)
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(Store.name, color = C.white, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(Fmt.stamp(p.msg.ts, Store.use24h), color = C.muted, fontSize = 12.sp)
+                                }
+                                if (p.msg.content.isNotBlank()) Text(
+                                    Markdown.render(p.msg.content, true, Store.use24h), color = C.text, fontSize = 15.sp,
+                                    maxLines = 6, overflow = TextOverflow.Ellipsis,
+                                )
+                                if (p.msg.attachments.isNotEmpty()) Text(
+                                    "📎 " + p.msg.attachments.joinToString(", ") { Fmt.fileName(it) },
+                                    color = C.link, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = C.divider.copy(alpha = 0.4f))
+                }
+                item { Text("Long-press a pin to unpin it.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(16.dp)) }
+            }
+        }
     }
 }
 
@@ -1008,6 +1115,7 @@ private fun Home(
                 Text("No direct messages. Pick a server on the left.", color = C.muted, modifier = Modifier.padding(16.dp))
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 16.dp)) {
+                if (g == null) item(key = "pins") { PinnedRow { Store.showPins = true } }
                 if (g != null) item {
                     Text(
                         "TEXT CHANNELS", color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
@@ -1948,6 +2056,8 @@ private fun MessageSheet(m: Msg, onDone: () -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Text(Fmt.stamp(m.ts, Store.use24h), color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
             Column(Modifier.clip(RoundedCornerShape(12.dp)).background(C.bg)) {
+                val pinned = m.id in Store.pins
+                SheetItem(if (pinned) "Unpin Message" else "Pin Message", Icons.Filled.PushPin) { Store.togglePin(m.id); onDone() }
                 if (m.content.isNotBlank()) SheetItem("Copy Text", Icons.Filled.ContentCopy) { clip("Message", m.content) }
                 if (m.attachments.isNotEmpty()) SheetItem("Copy Attachment Link", Icons.Filled.Link) { clip("Attachment", m.attachments.joinToString("\n")) }
                 SheetItem("Copy Timestamp", Icons.Filled.Schedule) { clip("Time", Fmt.stamp(m.ts, Store.use24h)) }
@@ -2041,6 +2151,7 @@ private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean, find: Strin
                 Text(Store.name, color = C.white, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 Spacer(Modifier.width(8.dp))
                 Text(Fmt.stamp(m.ts, h24), color = C.muted, fontSize = 12.sp)
+                if (m.id in Store.pins) Icon(Icons.Filled.PushPin, "Pinned", tint = C.blurple, modifier = Modifier.padding(start = 6.dp).size(14.dp))
             }
             if (m.content.isNotBlank()) Text(
                 body, color = C.text,
