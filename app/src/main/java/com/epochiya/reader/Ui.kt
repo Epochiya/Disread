@@ -404,7 +404,29 @@ private fun TabsShell(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat()
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            // Like Discord: from the channel list, swipe right-to-left to get back into the last open chat.
+            val resume = Store.lastOpened?.takeIf { id -> chat == null && (tab == "servers" || tab == "home") && Store.channels.any { it.id == id } }
+            Box(Modifier.weight(1f).fillMaxWidth().pointerInput(resume) {
+                if (resume == null) return@pointerInput
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    var dx = 0f; var dy = 0f
+                    while (true) {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) break
+                        val d = c.position - c.previousPosition
+                        dx += d.x; dy += d.y
+                        if (kotlin.math.abs(dy) > slop * 2.5f && kotlin.math.abs(dy) > kotlin.math.abs(dx)) break
+                        if (dx < -slop * 2f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+                            c.consume()
+                            openChat(resume, null)
+                            break
+                        }
+                    }
+                }
+            }) {
                 androidx.compose.animation.Crossfade(targetState = tab, animationSpec = androidx.compose.animation.core.tween(160), label = "tabs") { t ->
                     when (t) {
                         "servers" -> Home(
