@@ -9,7 +9,7 @@ data class Channel(
     val id: String, val name: String, val kind: String, val guild: String?,
     val count: Int, val first: Long, val last: Long,
     val userId: String? = null, val username: String? = null, val preview: String? = null,
-    val renamed: Boolean = false,
+    val renamed: Boolean = false, val attachments: Int = 0,
 )
 
 data class User(val id: String, val username: String?, val global: String?, val nick: String?)
@@ -66,7 +66,8 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
         readableDatabase.rawQuery(
             // prefer a real name over "Unknown Participant" when several indexes know the same id
             "SELECT c.id, c.kind, c.guild, c.chname, c.custom, c.count, c.first, c.last, n.label, c.recipients, " +
-                "(SELECT content FROM messages m WHERE m.channel = c.id ORDER BY m.ts DESC, m.id DESC LIMIT 1) FROM channels c " +
+                "(SELECT content FROM messages m WHERE m.channel = c.id ORDER BY m.ts DESC, m.id DESC LIMIT 1), " +
+                "(SELECT COUNT(*) FROM messages a WHERE a.channel = c.id AND a.attachments != '') FROM channels c " +
                 "LEFT JOIN (SELECT id, NULLIF(MAX(CASE WHEN label LIKE '%Unknown Participant%' OR label = 'None' THEN '' ELSE label END), '') AS label " +
                 "FROM names GROUP BY id) n ON n.id = c.id ORDER BY c.last DESC", null,
         ).use { c ->
@@ -75,7 +76,7 @@ class Db(ctx: Context, file: String = "reader.db") : SQLiteOpenHelper(ctx, file,
             val rows = ArrayList<Pair<Channel, String?>>()
             while (c.moveToNext()) {
                 val ch = resolve(c.getString(0), c.getString(1), s(2), s(3), s(4), s(8), c.getInt(5), c.getLong(6), c.getLong(7))
-                rows += ch.copy(preview = s(10)?.take(200)) to s(9)
+                rows += ch.copy(preview = s(10)?.take(200), attachments = c.getInt(11)) to s(9)
             }
             // Your own id is in every DM; without user.json, it's the recipient seen in the most chats.
             val self = meta("self") ?: rows.flatMap { it.second?.split(',').orEmpty() }.filter { it.isNotBlank() }

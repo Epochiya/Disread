@@ -529,12 +529,13 @@ private fun TabsShell(
 private fun MessagesTab(onOpen: (String) -> Unit, onSearch: () -> Unit, onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit) {
     val chans = Store.channels
     if (Store.loaded && chans.isEmpty()) { EmptyState(onAddConvo, pickFiles, pickFolder) {}; return }
-    val dms = remember(chans) { chans.filter { it.kind != "guild" } }
+    val dms = remember(chans, Store.dmSort) { sortDms(chans.filter { it.kind != "guild" }) }
     val ctx = LocalContext.current
     Box(Modifier.fillMaxSize().background(C.bg)) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Messages", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                SortMenu(Store.dmSort, "Most recent") { Store.changeDmSort(it) }
                 Row(
                     Modifier.clip(RoundedCornerShape(20.dp)).background(C.side).clickable(onClick = onAddConvo).padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -889,7 +890,17 @@ private fun Home(
     var guild by rememberSaveable { mutableStateOf(Store.lastGuild) }
     var find by rememberSaveable { mutableStateOf("") }
     val guilds = remember(chans) { chans.filter { it.kind == "guild" }.groupBy { it.guild ?: "Unknown server" } }
-    val names = remember(guilds) { guilds.keys.sortedBy { it.lowercase() } }
+    val names = remember(guilds, Store.serverSort) {
+        val total = guilds.mapValues { (_, l) -> l.sumOf { it.count } }
+        val atts = guilds.mapValues { (_, l) -> l.sumOf { it.attachments } }
+        when (Store.serverSort) {
+            "most" -> guilds.keys.sortedByDescending { total[it] ?: 0 }
+            "least" -> guilds.keys.sortedBy { total[it] ?: 0 }
+            "attMost" -> guilds.keys.sortedByDescending { atts[it] ?: 0 }
+            "attLeast" -> guilds.keys.sortedBy { atts[it] ?: 0 }
+            else -> guilds.keys.sortedBy { it.lowercase() }
+        }
+    }
     if (guild != null && guild !in guilds) guild = null
     if (serversOnly && guild == null) guild = names.firstOrNull()
     val ctx = LocalContext.current
@@ -958,6 +969,7 @@ private fun Home(
                     guild ?: "Direct Messages", color = C.white, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
+                if (guild == null) SortMenu(Store.dmSort, "Most recent") { Store.changeDmSort(it) }
                 IconButton(onAddConvo) { Icon(Icons.Filled.AddComment, "Add conversation", tint = C.muted) }
             }
             Row(
@@ -989,7 +1001,7 @@ private fun Home(
             }
           } else
           androidx.compose.animation.Crossfade(targetState = guild, animationSpec = androidx.compose.animation.core.tween(200), label = "guild") { g ->
-            val list = if (g == null) chans.filter { it.kind != "guild" }
+            val list = if (g == null) sortDms(chans.filter { it.kind != "guild" })
             else guilds[g].orEmpty().sortedBy { it.name.lowercase() }
             if (g == null && list.isEmpty()) {
                 Text("No direct messages. Pick a server on the left.", color = C.muted, modifier = Modifier.padding(16.dp))
@@ -1041,6 +1053,9 @@ private fun Home(
                 Box(Modifier.width(40.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(C.muted))
                 Text("Servers", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+                SortMenu(Store.serverSort, "A–Z") { Store.changeServerSort(it) }
+            }
             Row(
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp))
                     .background(C.rail).padding(start = 14.dp, end = 4.dp),
@@ -1075,7 +1090,7 @@ private fun Home(
                         Column(Modifier.padding(start = 14.dp).weight(1f)) {
                             Text(g, color = C.white, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${chs.size} channel${if (chs.size == 1) "" else "s"} · ${"%,d".format(chs.sumOf { it.count })} messages",
+                                "${chs.size} channel${if (chs.size == 1) "" else "s"} · ${"%,d".format(chs.sumOf { it.count })} messages · ${"%,d".format(chs.sumOf { it.attachments })} attachments",
                                 color = C.muted, fontSize = 12.sp,
                             )
                         }
@@ -2301,3 +2316,42 @@ internal fun sensitiveClip(label: String, text: String): ClipData =
             putBoolean(if (android.os.Build.VERSION.SDK_INT >= 33) android.content.ClipDescription.EXTRA_IS_SENSITIVE else "android.content.extra.IS_SENSITIVE", true)
         }
     }
+
+internal fun sortDms(l: List<Channel>): List<Channel> = when (Store.dmSort) {
+    "most" -> l.sortedByDescending { it.count }
+    "least" -> l.sortedBy { it.count }
+    "attMost" -> l.sortedByDescending { it.attachments }
+    "attLeast" -> l.sortedBy { it.attachments }
+    else -> l.sortedByDescending { it.last }
+}
+
+/** Small "Sort" pill with Default / Most messages / Fewest messages. */
+@Composable
+internal fun SortMenu(current: String, defaultLabel: String, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val label = when (current) {
+        "most" -> "Most messages"; "least" -> "Fewest messages"
+        "attMost" -> "Most attachments"; "attLeast" -> "Fewest attachments"; else -> defaultLabel
+    }
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(16.dp)).background(C.rail).clickable { open = true }.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Sort, "Sort", tint = C.muted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(label, color = C.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        DropdownMenu(open, { open = false }, containerColor = C.rail) {
+            listOf(
+                "default" to "$defaultLabel (default)", "most" to "Most messages", "least" to "Fewest messages",
+                "attMost" to "Most attachments", "attLeast" to "Fewest attachments",
+            ).forEach { (k, l) ->
+                DropdownMenuItem(
+                    text = { Text(l) }, onClick = { open = false; onPick(k) },
+                    trailingIcon = { if (k == current) Icon(Icons.Filled.Check, null, tint = C.blurple) },
+                )
+            }
+        }
+    }
+}

@@ -95,6 +95,12 @@ object Store {
     var blockShots by mutableStateOf(false); private set
     fun changeBlockShots(v: Boolean) { blockShots = v; global.edit().putBoolean("blockShots", v).apply() }
 
+    /** List sorting: "default", "most" or "least" messages. */
+    var dmSort by mutableStateOf("default"); private set
+    var serverSort by mutableStateOf("default"); private set
+    fun changeDmSort(v: String) { dmSort = v; global.edit().putString("dmSort", v).apply() }
+    fun changeServerSort(v: String) { serverSort = v; global.edit().putString("serverSort", v).apply() }
+
     // ---- app lock ----
     var lockMode by mutableStateOf("off"); private set      // off | pin | bio
     var lockAfter by mutableStateOf(0L); private set         // ms away before locking again
@@ -173,6 +179,8 @@ object Store {
         contrast = global.getFloat("contrast", 1f)
         saturation = global.getFloat("saturation", 1f)
         layout = global.getString("layout", null)
+        dmSort = global.getString("dmSort", "default") ?: "default"
+        serverSort = global.getString("serverSort", "default") ?: "default"
         // existing lock users keep the protection they had
         blockShots = global.getBoolean("blockShots", global.getString("lock", "off") != "off")
         lockMode = global.getString("lock", "off") ?: "off"
