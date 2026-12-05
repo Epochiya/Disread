@@ -306,7 +306,7 @@ object Store {
             try {
                 val tree = Uri.parse(t)
                 walkPhotos(tree, DocumentsContract.getTreeDocumentId(tree), map, 0)
-            } catch (e: Exception) { /* permission lost */ }
+            } catch (t: Throwable) { /* permission lost or unreadable folder */ }
             map
         }
         photosIndexing = false

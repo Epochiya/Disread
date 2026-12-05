@@ -1603,7 +1603,7 @@ private fun InfoLine(label: String, value: String) {
 @Composable
 private fun ImageViewer(uri: Uri, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    val bmp by produceState<ImageBitmap?>(null, uri) { value = withContext(Dispatchers.IO) { Images.load(ctx, uri) } }
+    val bmp by produceState<ImageBitmap?>(null, uri) { value = withContext(Dispatchers.IO) { Images.loadFull(ctx, uri) } }
     var scale by remember { mutableStateOf(1f) }
     var pan by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     var dismissY by remember { mutableStateOf(0f) }
@@ -2028,7 +2028,18 @@ private fun AttachmentView(url: String) {
 @Composable
 private fun LocalImage(uri: Uri) {
     val ctx = LocalContext.current
-    val bmp by produceState<ImageBitmap?>(null, uri) { value = withContext(Dispatchers.IO) { Images.load(ctx, uri) } }
+    var failed by remember(uri) { mutableStateOf(false) }
+    val bmp by produceState<ImageBitmap?>(null, uri) {
+        value = withContext(Dispatchers.IO) { Images.load(ctx, uri) }
+        if (value == null) failed = true
+    }
+    if (bmp == null) Box(
+        Modifier.padding(bottom = 4.dp).widthIn(max = 300.dp).fillMaxWidth().aspectRatio(16f / 10f).clip(RoundedCornerShape(8.dp)).background(C.rail),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (failed) Text("Couldn't open this photo", color = C.muted, fontSize = 12.sp)
+        else CircularProgressIndicator(color = C.blurple, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+    }
     bmp?.let {
         Image(
             it, null,
