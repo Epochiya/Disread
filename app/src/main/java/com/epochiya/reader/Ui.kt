@@ -170,7 +170,7 @@ fun App() {
         // Layer 1: sidebar (servers, DMs, Media, You) with the bottom bar.
         if (chat == null || f > 0.001f) Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                androidx.compose.animation.Crossfade(tab, androidx.compose.animation.core.tween(180), label = "tab") { t ->
+                androidx.compose.animation.Crossfade(targetState = tab, animationSpec = androidx.compose.animation.core.tween(180), label = "tab") { t ->
                     when (t) {
                         "media" -> MediaScreen(onBack = null, onOpen = { ch, id -> openChat(ch, id) })
                         "settings" -> SettingsScreen(onBack = null, onImport = { importMenu = true }, pickIndex = pickIndex)
