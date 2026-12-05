@@ -512,13 +512,13 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
     var hits by remember { mutableStateOf<List<Long>>(emptyList()) }
     var pos by remember { mutableStateOf(0) }
     var anyWord by remember { mutableStateOf(false) }
+    val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
     var tab by rememberSaveable(id) { mutableStateOf(0) }  // 0 messages, 1 attachments, 2 spoilers
     val atts = remember(msgs) { msgs.orEmpty().flatMap { m -> m.attachments.map { m to it } } }
     val spoilers = remember(atts) {
         atts.filter { (m, url) -> Fmt.fileName(url).contains("spoiler", true) || m.content.contains("spoiler", true) }
     }
     fun jumpToMsg(mid: Long) { tab = 0; indexOf[mid]?.let { pendingIndex = it; highlight = mid } }
-    val indexOf = remember(msgs) { msgs.orEmpty().withIndex().associate { it.value.id to it.index } }
     fun goTo(p: Int) {
         val id = hits.getOrNull(p) ?: return
         pos = p
@@ -559,7 +559,6 @@ private fun ChatScreen(id: String, jumpTo: Long?, onJumpHandled: () -> Unit, onB
         val l = msgs
         if (l != null && !finding) TabRow(
             selectedTabIndex = tab, containerColor = C.bg, contentColor = C.white,
-            indicator = { pos -> TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(pos[tab]), color = C.blurple) },
             divider = { HorizontalDivider(color = C.rail) },
         ) {
             Tab(tab == 0, { tab = 0 }, text = { Text("Messages") }, unselectedContentColor = C.muted)
