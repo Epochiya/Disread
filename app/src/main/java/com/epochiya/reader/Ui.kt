@@ -187,6 +187,7 @@ fun App() {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val peekDp = 64.dp
         val span = constraints.maxWidth - with(density) { peekDp.toPx() }
+        val fullW = maxWidth
         val f = panel.value
         val dragOn = chat != null && !searching
         fun finish(v: Float) {
@@ -235,7 +236,7 @@ fun App() {
         // Layer 1: sidebar (servers, DMs, Media, You) with the bottom bar.
         // Like Discord, the menu ends where the peeking chat begins, so nothing is hidden under it.
         if (chat == null || f > 0.001f) Column(
-            Modifier.fillMaxHeight().then(if (chat != null) Modifier.width(maxWidth - peekDp) else Modifier.fillMaxWidth())
+            Modifier.fillMaxHeight().then(if (chat != null) Modifier.width(fullW - peekDp) else Modifier.fillMaxWidth())
         ) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 androidx.compose.animation.Crossfade(targetState = tab, animationSpec = androidx.compose.animation.core.tween(180), label = "tab") { t ->
