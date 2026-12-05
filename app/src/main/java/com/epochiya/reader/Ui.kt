@@ -894,6 +894,43 @@ private fun Home(
     if (serversOnly && guild == null) guild = names.firstOrNull()
     val ctx = LocalContext.current
 
+    val sheetPos = remember { androidx.compose.animation.core.Animatable(1f) }   // 1 = hidden, 0 = fully open
+    val sheetScope = rememberCoroutineScope()
+    val sheetSpring = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
+    fun sheet(open: Boolean, v: Float = 0f) = sheetScope.launch {
+        if (Store.noMotion) sheetPos.snapTo(if (open) 0f else 1f) else sheetPos.animateTo(if (open) 0f else 1f, sheetSpring, v)
+    }
+    androidx.activity.compose.BackHandler(enabled = sheetPos.targetValue < 1f) { sheet(false) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val sheetH = constraints.maxHeight * 0.86f
+    // drag that follows the finger: dy in px, release with velocity
+    val sheetDrag = Modifier.pointerInput(sheetH) {
+        val slop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            var moved = 0f; var dragging = false
+            while (true) {
+                val ev = awaitPointerEvent()
+                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (!c.pressed) break
+                val dy = c.position.y - c.previousPosition.y
+                tracker.addPosition(c.uptimeMillis, c.position)
+                moved += dy
+                if (!dragging && kotlin.math.abs(moved) > slop * 0.5f) dragging = true
+                if (dragging) {
+                    c.consume()
+                    val nv = (sheetPos.value + dy / sheetH).coerceIn(0f, 1f)
+                    sheetScope.launch { sheetPos.snapTo(nv) }
+                }
+            }
+            if (!dragging) { sheet(sheetPos.value > 0.5f); return@awaitEachGesture }   // tap toggles
+            val v = tracker.calculateVelocity().y / sheetH
+            sheet(when { v < -0.4f -> true; v > 0.4f -> false; else -> sheetPos.value < 0.55f }, v)
+        }
+    }
+
     Row(Modifier.fillMaxSize()) {
         // server rail
         Column(
@@ -970,6 +1007,84 @@ private fun Home(
             }
           }
         }
+    }
+
+    // the small box at the bottom: swipe it up or tap it
+    if (names.isNotEmpty()) Box(
+        Modifier.align(Alignment.BottomCenter).padding(start = 80.dp, end = 12.dp, bottom = 10.dp)
+            .graphicsLayer { alpha = sheetPos.value.coerceIn(0f, 1f); translationY = (1f - sheetPos.value) * -40f }
+            .clip(RoundedCornerShape(18.dp)).background(C.rail).then(sheetDrag)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.muted))
+            Spacer(Modifier.height(5.dp))
+            Text("All servers · ${names.size}", color = C.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    // scrim + sheet
+    if (sheetPos.value < 0.999f) {
+        Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f * (1f - sheetPos.value)))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { sheet(false) }
+        )
+        var sq by remember { mutableStateOf("") }
+        val shown = remember(names, sq) { names.filter { it.lowercase().contains(sq.trim().lowercase()) } }
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(with(androidx.compose.ui.platform.LocalDensity.current) { sheetH.toDp() })
+                .graphicsLayer { translationY = sheetPos.value * sheetH }
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(C.side)
+        ) {
+            Column(Modifier.fillMaxWidth().then(sheetDrag).padding(top = 10.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.width(40.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(C.muted))
+                Text("Servers", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+            }
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp))
+                    .background(C.rail).padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Search, null, tint = C.muted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (sq.isEmpty()) Text("Search servers", color = C.muted, fontSize = 15.sp)
+                    androidx.compose.foundation.text.BasicTextField(
+                        sq, { sq = it }, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = C.white, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(C.blurple), modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (sq.isNotEmpty()) IconButton({ sq = "" }, Modifier.size(32.dp)) { Icon(Icons.Filled.Close, "Clear", tint = C.muted, modifier = Modifier.size(18.dp)) }
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp)) {
+                if (shown.isEmpty()) item { Text("No servers match", color = C.muted, modifier = Modifier.padding(16.dp)) }
+                items(shown, key = { "s$it" }) { g ->
+                    val chs = guilds[g].orEmpty()
+                    val sel = g == guild
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (sel) C.selected else Color.Transparent)
+                            .clickable { guild = g; Store.rememberGuild(g); sheet(false) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(44.dp).clip(RoundedCornerShape(if (sel) 14.dp else 22.dp)).background(C.forName(g)), contentAlignment = Alignment.Center) {
+                            Text(initials(g), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        }
+                        Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                            Text(g, color = C.white, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${chs.size} channel${if (chs.size == 1) "" else "s"} · ${"%,d".format(chs.sumOf { it.count })} messages",
+                                color = C.muted, fontSize = 12.sp,
+                            )
+                        }
+                        if (sel) Icon(Icons.Filled.Check, null, tint = C.blurple)
+                    }
+                }
+            }
+        }
+    }
     }
 }
 
