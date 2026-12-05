@@ -30,6 +30,32 @@ object Store {
     var importProgress by mutableStateOf<Float?>(null)
     var viewing by mutableStateOf<Uri?>(null)
     var showSwitcher by mutableStateOf(false)
+    var browsePhotos by mutableStateOf(false)
+
+    // ---- crash report: saved only on this phone, shown on the next launch ----
+    var lastCrash by mutableStateOf<String?>(null); private set
+    private val crashFile get() = File(app.filesDir, "last_crash.txt")
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            try {
+                val sw = java.io.StringWriter()
+                e.printStackTrace(java.io.PrintWriter(sw))
+                val head = "Disread ${try { app.packageManager.getPackageInfo(app.packageName, 0).versionName } catch (x: Exception) { "?" }} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n"
+                crashFile.writeText(head + sw.toString().take(12_000))
+            } catch (x: Throwable) {}
+            previous?.uncaughtException(thread, e)
+        }
+        lastCrash = try { crashFile.takeIf { it.exists() }?.readText() } catch (x: Throwable) { null }
+    }
+    fun clearCrash() { crashFile.delete(); lastCrash = null }
+
+    /** Photo folder chosen in the built-in browser (a plain path, no Android picker). */
+    fun updatePhotoPath(dir: File) {
+        photoTree = "file:" + dir.path
+        prefs.edit().putString("photoTree", photoTree).apply()
+        scope.launch { indexPhotos() }
+    }
     var loaded by mutableStateOf(false)
     var indexes by mutableStateOf<List<IndexFile>>(emptyList())
     var skipIndex by mutableStateOf(false); private set
@@ -167,6 +193,7 @@ object Store {
     fun init(ctx: Context) {
         if (::db.isInitialized) return
         app = ctx.applicationContext
+        installCrashHandler()
         global = app.getSharedPreferences("app", Context.MODE_PRIVATE)
         followSystem = global.getBoolean("followSystem", false)
         zoom = global.getFloat("zoom", 1f)
@@ -304,12 +331,25 @@ object Store {
         photos = withContext(Dispatchers.IO) {
             val map = HashMap<String, Uri>()
             try {
-                val tree = Uri.parse(t)
-                walkPhotos(tree, DocumentsContract.getTreeDocumentId(tree), map, 0)
+                if (t.startsWith("file:")) walkPhotoFiles(File(t.removePrefix("file:")), map, 0)
+                else {
+                    val tree = Uri.parse(t)
+                    walkPhotos(tree, DocumentsContract.getTreeDocumentId(tree), map, 0)
+                }
             } catch (t: Throwable) { /* permission lost or unreadable folder */ }
             map
         }
         photosIndexing = false
+    }
+
+    private val photoExt = setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp")
+    private fun walkPhotoFiles(dir: File, out: HashMap<String, Uri>, depth: Int) {
+        if (depth > 6 || out.size > 100_000) return
+        for (f in dir.listFiles() ?: return) {
+            if (f.name.startsWith(".")) continue
+            if (f.isDirectory) walkPhotoFiles(f, out, depth + 1)
+            else if (f.name.substringAfterLast('.', "").lowercase() in photoExt) out[f.name.lowercase()] = Uri.fromFile(f)
+        }
     }
 
     private fun walkPhotos(tree: Uri, docId: String, out: HashMap<String, Uri>, depth: Int) {

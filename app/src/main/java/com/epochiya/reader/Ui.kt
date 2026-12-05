@@ -181,11 +181,12 @@ fun App() {
         }
     }
 
+    Store.lastCrash?.let { report -> CrashDialog(report) { Store.clearCrash() } }
     val needIndex = Store.loaded && Store.indexes.isEmpty() && Store.channels.isEmpty() && !Store.skipIndex
     BoxWithConstraints(Modifier.fillMaxSize().background(C.rail).systemBarsPadding().imePadding()) {
         if (needIndex) {
             Onboarding(pickIndex, pickFiles, pickFolder, browse, pickWithApp)
-            if (Store.browsing) FileBrowser { Store.browsing = false }
+            if (Store.browsing) FileBrowser { Store.browsing = false; Store.browsePhotos = false }
             Store.importStatus?.let { ImportOverlay(it) }
             if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
             return@BoxWithConstraints
@@ -217,7 +218,7 @@ fun App() {
                     state = search,
                 )
             }
-            if (Store.browsing) FileBrowser { Store.browsing = false }
+            if (Store.browsing) FileBrowser { Store.browsing = false; Store.browsePhotos = false }
             Store.importStatus?.let { ImportOverlay(it) }
             Store.viewing?.let { ImageViewer(it) { Store.viewing = null } }
             if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
@@ -349,7 +350,7 @@ fun App() {
                 state = search,
             )
         }
-        if (Store.browsing) FileBrowser { Store.browsing = false }
+        if (Store.browsing) FileBrowser { Store.browsing = false; Store.browsePhotos = false }
         Store.importStatus?.let { ImportOverlay(it) }
         Store.viewing?.let { ImageViewer(it) { Store.viewing = null } }
         if (Store.showSwitcher) ProfileSwitcher { Store.showSwitcher = false }
@@ -1372,6 +1373,18 @@ private fun ChatScreen(
                             }
                             item { ChatIntro(ch) }
                         }
+                        // Jump to the first message (top) or the newest one (bottom).
+                        Column(
+                            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            JumpButton(Icons.Filled.KeyboardDoubleArrowUp, "Jump to first message") {
+                                tabScope.launch { state.scrollToItem(l.size) }
+                            }
+                            JumpButton(Icons.Filled.KeyboardDoubleArrowDown, "Jump to newest message") {
+                                tabScope.launch { state.scrollToItem(0) }
+                            }
+                        }
                     }
                     if (!finding) Composer(ch)
                 }
@@ -1669,7 +1682,7 @@ private fun FileBrowser(onClose: () -> Unit) {
     androidx.activity.compose.BackHandler { if (dir != root && dir.parentFile != null) dir = dir.parentFile!! else onClose() }
 
     Column(Modifier.fillMaxSize().background(C.bg)) {
-        TopBar("Choose your package", onBack = onClose, subtitle = dir.path.removePrefix(root.path).ifEmpty { "/" }.let { "Storage$it" }, navIcon = Icons.Filled.Close)
+        TopBar(if (Store.browsePhotos) "Choose your photo folder" else "Choose your package", onBack = onClose, subtitle = dir.path.removePrefix(root.path).ifEmpty { "/" }.let { "Storage$it" }, navIcon = Icons.Filled.Close)
         if (!granted) {
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Filled.FolderOpen, null, tint = C.muted, modifier = Modifier.size(56.dp))
@@ -1740,7 +1753,11 @@ private fun FileBrowser(onClose: () -> Unit) {
             if (dir != root) Box(Modifier.weight(1f)) {
                 BigButton("Up", Icons.Filled.ArrowUpward, color = C.side) { dir.parentFile?.let { dir = it } }
             }
-            Box(Modifier.weight(2f)) { BigButton("Use this folder", Icons.Filled.Check) { confirm = dir } }
+            Box(Modifier.weight(2f)) {
+                BigButton(if (Store.browsePhotos) "Use for photos" else "Use this folder", Icons.Filled.Check) {
+                    if (Store.browsePhotos) { Store.updatePhotoPath(dir); onClose() } else confirm = dir
+                }
+            }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             items(entries, key = { it.path }) { f ->
@@ -1748,7 +1765,7 @@ private fun FileBrowser(onClose: () -> Unit) {
                 val isData = f.isFile && (f.name.endsWith(".json", true) || f.name.endsWith(".csv", true))
                 Row(
                     Modifier.fillMaxWidth().clickable {
-                        when { f.isDirectory -> { dir = f; fq = "" }; isZip || isData -> confirm = f }
+                        when { f.isDirectory -> { dir = f; fq = "" }; Store.browsePhotos -> {}; isZip || isData -> confirm = f }
                     }.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1795,6 +1812,33 @@ private fun hasStorage(ctx: Context): Boolean =
     if (android.os.Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
     else androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
         android.content.pm.PackageManager.PERMISSION_GRANTED
+
+@Composable
+private fun CrashDialog(report: String, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDone, containerColor = C.bg,
+        title = { Text("Disread crashed last time", color = C.white) },
+        text = {
+            Column {
+                Text("This error was saved only on your phone. Copy it and send it to get it fixed.", color = C.text, fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.heightIn(max = 260.dp).clip(RoundedCornerShape(8.dp)).background(C.rail).verticalScroll(rememberScrollState()).padding(10.dp)) {
+                    Text(report, color = C.muted, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Disread crash", report))
+                Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+                onDone()
+            }) { Text("Copy") }
+        },
+        dismissButton = { TextButton(onDone) { Text("Dismiss") } },
+    )
+}
 
 /** Discord-style account switcher, one entry per profile (separate data and settings). */
 @Composable
@@ -1922,6 +1966,14 @@ private fun SheetItem(label: String, icon: ImageVector, onClick: () -> Unit) {
         Spacer(Modifier.width(16.dp))
         Text(label, color = C.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
+}
+
+@Composable
+private fun JumpButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).background(C.side.copy(alpha = 0.92f)).border(1.dp, C.divider, CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = C.text, modifier = Modifier.size(22.dp)) }
 }
 
 @Composable

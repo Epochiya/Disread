@@ -381,8 +381,8 @@ private fun DataPage(onBack: () -> Unit, onImport: () -> Unit, pickIndex: () -> 
                 if (tree == null) "Choose photo folder" else "Change photo folder",
                 when { tree == null -> "No folder chosen"; Store.photosIndexing -> "Scanning…"; else -> "${"%,d".format(Store.photos.size)} photos found" },
                 Icons.Filled.PhotoLibrary,
-            ) { pickPhotos.launch(null) }
-            if (tree != null) { GroupDivider(); NavRow("Stop using this folder", null, Icons.Filled.FolderOff) { Store.updatePhotoTree(null) } }
+            ) { Store.browsePhotos = true; Store.browsing = true }
+            if (tree != null) { GroupDivider(); NavRow("Stop using this folder", tree.removePrefix("file:"), Icons.Filled.FolderOff) { Store.updatePhotoTree(null) } }
         }
         Group {
             Row(Modifier.fillMaxWidth().clickable { confirmWipe = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
