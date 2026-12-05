@@ -312,7 +312,10 @@ private fun PrivacyPage(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val canBio = remember { biometricAvailable(ctx) }
     SubPage("Privacy & App Lock", onBack) {
-        Group("App Lock", "Locks Disread when it opens and when you come back to it. The app is also hidden in the recent apps screen.") {
+        Group("Screenshots", "When blocked, screenshots and screen recordings of Disread come out black, and the app is blank in the recent apps screen.") {
+            ToggleRow("Block screenshots", Store.blockShots, "Also hides Disread in recent apps") { Store.changeBlockShots(it) }
+        }
+        Group("App Lock", "Locks Disread when it opens and when you come back to it.") {
             RadioRow("Off", Store.lockMode == "off") { Store.disableLock() }
             GroupDivider()
             RadioRow("PIN", Store.lockMode == "pin") { if (Store.hasPin()) Store.changeLockMode("pin") else settingPin = "pin" }

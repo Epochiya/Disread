@@ -41,9 +41,9 @@ class MainActivity : FragmentActivity() {
                 val bar = if (p.light) SystemBarStyle.light(c, c) else SystemBarStyle.dark(c)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
-            // Hide content from the recent-apps screen and screenshots while the app lock is on.
-            LaunchedEffect(Store.lockMode) {
-                if (Store.lockMode != "off") window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            // Hide content from screenshots and the recent-apps screen when the user asks for it.
+            LaunchedEffect(Store.blockShots) {
+                if (Store.blockShots) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
             val d = LocalDensity.current

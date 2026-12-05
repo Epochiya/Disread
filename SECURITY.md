@@ -29,8 +29,8 @@ Disread handles private message history, so it's built to keep that history on y
 - **Wrong-PIN throttling:** after 5 wrong tries you have to wait 30 seconds. The wait doubles with each further miss, up
   to 15 minutes, and still applies after a restart.
 - Fingerprint uses Android's own BiometricPrompt. Disread never sees fingerprint data.
-- While the lock is on, Disread is **blanked in the recent-apps screen** and **screenshots or screen recordings are
-  blocked** (`FLAG_SECURE`).
+- **Block screenshots** (Privacy & App Lock) is a separate switch. When it's on, screenshots and screen recordings come
+  out black and Disread is blanked in the recent-apps screen (`FLAG_SECURE`).
 - The lock comes back after you leave the app (immediately, or after 1, 5 or 30 minutes).
 - Taps are ignored while another app draws on top of Disread, which protects against tapjacking.
 

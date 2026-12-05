@@ -91,6 +91,10 @@ object Store {
     fun changeLayout(v: String) { layout = v; global.edit().putString("layout", v).apply() }
     val tabsLayout get() = layout != "classic"
 
+    /** Blocks screenshots/screen recording and blanks the app in recents. */
+    var blockShots by mutableStateOf(false); private set
+    fun changeBlockShots(v: Boolean) { blockShots = v; global.edit().putBoolean("blockShots", v).apply() }
+
     // ---- app lock ----
     var lockMode by mutableStateOf("off"); private set      // off | pin | bio
     var lockAfter by mutableStateOf(0L); private set         // ms away before locking again
@@ -166,6 +170,8 @@ object Store {
         contrast = global.getFloat("contrast", 1f)
         saturation = global.getFloat("saturation", 1f)
         layout = global.getString("layout", null)
+        // existing lock users keep the protection they had
+        blockShots = global.getBoolean("blockShots", global.getString("lock", "off") != "off")
         lockMode = global.getString("lock", "off") ?: "off"
         lockoutUntil = global.getLong("lockoutUntil", 0L)
         lockAfter = global.getLong("lockAfter", 0L)

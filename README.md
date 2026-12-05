@@ -70,7 +70,7 @@ profile has its own chats, indexes, name and avatar. You can add, switch and del
 - **Accessibility:** contrast and saturation (Android 12+), always underline links, on/off indicators on switches,
   reduced motion (or follow your device).
 - **Privacy & App Lock:** lock Disread with a **PIN** or **PIN + fingerprint**. Choose how long you can be away before it
-  locks again. While the lock is on, the app is hidden in the recent-apps screen and screenshots are blocked.
+  locks again. A separate **Block screenshots** switch also hides the app in the recent-apps screen.
 - **Data:** imports, name indexes, photo folder and "Delete imported data".
 
 ## Privacy
