@@ -85,7 +85,9 @@ object Markdown {
     )
 
         private val mention = SpanStyle(color = Color(0xFFC9CDFB), background = Color(0x4D5865F2), fontWeight = FontWeight.Medium)
-    private val linkStyle = TextLinkStyles(SpanStyle(color = Color(0xFF00A8FC)))
+    private val linkStyle get() = TextLinkStyles(
+        SpanStyle(color = C.link, textDecoration = if (Store.underlineLinks) TextDecoration.Underline else null)
+    )
 
     fun render(text: String, revealSpoilers: Boolean, h24: Boolean): AnnotatedString =
         buildAnnotatedString { emit(this, text, revealSpoilers, h24) }

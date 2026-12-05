@@ -76,12 +76,15 @@ val Themes = listOf(
     Palette("dark", "Dark", false, Color(0xFF313338), Color(0xFF2B2D31), Color(0xFF1E1F22), Color(0xFFDBDEE1), Color(0xFFF2F3F5), Color(0xFF949BA4), Color(0xFF3F4147), Color(0xFF404249), Color(0xFF383A40)),
     Palette("ash", "Ash", false, Color(0xFF323339), Color(0xFF26272C), Color(0xFF1A1A1E), Color(0xFFDCDDE0), Color(0xFFF2F3F5), Color(0xFF9597A0), Color(0xFF3C3D44), Color(0xFF41424A), Color(0xFF393A41)),
     Palette("onyx", "Onyx", false, Color(0xFF070709), Color(0xFF0F1012), Color(0xFF000000), Color(0xFFDCDEE1), Color(0xFFFFFFFF), Color(0xFF8C8F98), Color(0xFF1F2024), Color(0xFF26272B), Color(0xFF16171A)),
+    Palette("sunset", "Sunset", false, Color(0xFF2B1E2A), Color(0xFF24192A), Color(0xFF1A1220), Color(0xFFE6DCE4), Color(0xFFFFFFFF), Color(0xFFA898A8), Color(0xFF3E2E3C), Color(0xFF4A3548), Color(0xFF352634)),
+    Palette("midnight", "Midnight Blue", false, Color(0xFF1C2033), Color(0xFF181B2C), Color(0xFF111322), Color(0xFFD9DEF0), Color(0xFFFFFFFF), Color(0xFF8E96B3), Color(0xFF2C3150), Color(0xFF343A5C), Color(0xFF23283F)),
+    Palette("forest", "Forest", false, Color(0xFF1F2B25), Color(0xFF1A241F), Color(0xFF121A16), Color(0xFFD8E6DD), Color(0xFFFFFFFF), Color(0xFF8FA699), Color(0xFF2E3D35), Color(0xFF365043), Color(0xFF26352D)),
     Palette("light", "Light", true, Color(0xFFFFFFFF), Color(0xFFF2F3F5), Color(0xFFE3E5E8), Color(0xFF313338), Color(0xFF060607), Color(0xFF5C5E66), Color(0xFFE1E2E4), Color(0xFFD7D9DC), Color(0xFFEBEDEF)),
 )
 
 /** Colors follow the chosen theme; reading them inside composables recomposes on change. */
 object C {
-    private val p get() = Store.palette
+    private val p get() = Store.active
     val bg get() = p.bg
     val side get() = p.side
     val rail get() = p.rail
@@ -101,7 +104,7 @@ object C {
 
 @Composable
 fun ReaderTheme(content: @Composable () -> Unit) {
-    val base = if (Store.palette.light) lightColorScheme() else darkColorScheme()
+    val base = if (Store.active.light) lightColorScheme() else darkColorScheme()
     MaterialTheme(
         colorScheme = base.copy(
             primary = C.blurple, onPrimary = Color.White, background = C.bg, onBackground = C.text,
@@ -158,7 +161,7 @@ fun App() {
     // Discord's panel model: -1 = profile panel open, 0 = chat, 1 = sidebar open with chat peeking.
     val panel = remember { androidx.compose.animation.core.Animatable(if (chat != null) 0f else 1f) }
     val springSpec = androidx.compose.animation.core.spring<Float>(dampingRatio = 1f, stiffness = 420f)
-    fun settle(to: Float, v: Float = 0f) = scope.launch { panel.animateTo(to, springSpec, v) }
+    fun settle(to: Float, v: Float = 0f) = scope.launch { if (Store.noMotion) panel.snapTo(to) else panel.animateTo(to, springSpec, v) }
 
     fun openChat(id: String, at: Long?) {
         fromSearch = false
@@ -191,15 +194,21 @@ fun App() {
         val f = panel.value
         val onHome = tab == "home"
         val dragOn = chat != null && !searching && onHome
+        var dragStart = 0f
         fun finish(v: Float) {
             val cur = panel.value
             val vf = v / span
+            val stops = listOf(-1f, 0f, 1f)
             val target = when {
-                vf > 1.0f -> if (cur < -0.01f) 0f else 1f
-                vf < -1.0f -> if (cur > 0.01f) 0f else -1f
-                else -> listOf(-1f, 0f, 1f).minBy { kotlin.math.abs(it - cur) }
+                // a light flick is enough
+                vf > 0.35f -> stops.firstOrNull { it > dragStart + 0.01f } ?: 1f
+                vf < -0.35f -> stops.lastOrNull { it < dragStart - 0.01f } ?: -1f
+                // or a quarter of the way
+                cur - dragStart > 0.22f -> stops.firstOrNull { it > dragStart + 0.01f } ?: 1f
+                dragStart - cur > 0.22f -> stops.lastOrNull { it < dragStart - 0.01f } ?: -1f
+                else -> stops.minBy { kotlin.math.abs(it - dragStart) }
             }
-            settle(target, vf)
+            settle(target.coerceIn(-1f, 1f), vf)
         }
         // Discord-style panel swipe: a sideways drag anywhere is taken before the lists see it
         // (like Android's onInterceptTouchEvent); vertical drags are left to scroll.
@@ -220,8 +229,10 @@ fun App() {
                         tracker.addPosition(c.uptimeMillis, c.position)
                         if (!dragging) {
                             dx += d.x; dy += d.y
-                            if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) dragging = true
-                            else if (kotlin.math.abs(dy) > slop * 1.5f) break
+                            // grab sideways movement early and forgive a bit of vertical drift
+                            if (kotlin.math.abs(dx) > slop * 0.6f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 0.8f) {
+                                dragging = true; dragStart = kotlin.math.round(panel.value)
+                            } else if (kotlin.math.abs(dy) > slop * 2.5f && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 2f) break
                         }
                         if (dragging) {
                             c.consume()
@@ -550,7 +561,7 @@ fun Avatar(name: String, size: Dp, image: ImageBitmap? = null) {
 }
 
 @Composable
-private fun BigButton(label: String, icon: ImageVector, color: Color = C.blurple, onClick: () -> Unit) {
+internal fun BigButton(label: String, icon: ImageVector, color: Color = C.blurple, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(color).clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -563,7 +574,7 @@ private fun BigButton(label: String, icon: ImageVector, color: Color = C.blurple
 }
 
 @Composable
-private fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?, subtitle: String? = null, navIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack, onTitle: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+internal fun TopBar(title: String, prefix: String? = null, onBack: (() -> Unit)?, subtitle: String? = null, navIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack, onTitle: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     Column(Modifier.background(C.bg)) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onBack) { Icon(navIcon, "Back", tint = C.muted) }
@@ -739,7 +750,7 @@ private fun ChannelRow(c: Channel, onClick: () -> Unit, onLong: () -> Unit) {
                 Text(Fmt.ago(c.last), color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
             }
             val preview = c.preview?.takeIf { it.isNotBlank() }?.let { "${Store.name}: ${it.replace('\n', ' ')}" } ?: "${Store.name} sent an attachment"
-            Text(preview, color = C.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (Store.previews) Text(preview, color = C.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1480,7 +1491,7 @@ private fun DateDivider(ts: Long) {
 private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean, find: String = "", onLong: () -> Unit = {}) {
     var reveal by remember { mutableStateOf(false) }
     val h24 = Store.use24h
-    val body = remember(m.content, reveal, h24, find, Store.palette) { markMatches(Markdown.render(m.content, reveal, h24), find) }
+    val body = remember(m.content, reveal, h24, find, Store.active, Store.underlineLinks) { markMatches(Markdown.render(m.content, reveal, h24), find) }
     val hasSpoiler = remember(m.content) { m.content.contains("||") }
     val hl by androidx.compose.animation.animateColorAsState(
         if (highlighted) Color(0x405865F2) else Color.Transparent, androidx.compose.animation.core.tween(500), label = "hl",
@@ -1512,7 +1523,10 @@ private fun MessageRow(m: Msg, start: Boolean, highlighted: Boolean, find: Strin
                 Spacer(Modifier.width(8.dp))
                 Text(Fmt.stamp(m.ts, h24), color = C.muted, fontSize = 12.sp)
             }
-            if (m.content.isNotBlank()) Text(body, color = C.text, fontSize = 16.sp, lineHeight = 22.sp)
+            if (m.content.isNotBlank()) Text(
+                body, color = C.text,
+                fontSize = if (Store.classicText) 14.sp else 16.sp, lineHeight = if (Store.classicText) 19.sp else 22.sp,
+            )
             m.attachments.forEach { AttachmentView(it) }
         }
     }
@@ -1827,195 +1841,3 @@ private fun SuggestRow(key: String, hint: String, onClick: () -> Unit) {
 
 // ---------------------------------------------------------------- settings
 
-@Composable
-private fun SettingsScreen(onBack: (() -> Unit)?, onImport: () -> Unit, pickIndex: () -> Unit) {
-    val ctx = LocalContext.current
-    val pickAvatar = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) Store.updateAvatar(uri) }
-    val pickPhotos = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
-            Store.updatePhotoTree(uri)
-        }
-    }
-    var name by remember { mutableStateOf(Store.name) }
-    var updatingIndex by remember { mutableStateOf<Long?>(null) }
-    val updateIndex = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri -> val id = updatingIndex; if (uri != null && id != null) Store.replaceIndex(id, uri); updatingIndex = null }
-    var confirmWipe by remember { mutableStateOf(false) }
-
-    Column(Modifier.fillMaxSize().background(C.bg)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-          // Discord-style profile card
-          Box(Modifier.fillMaxWidth().height(150.dp)) {
-            Box(Modifier.fillMaxWidth().height(100.dp).background(C.forName(Store.name)))
-            Box(
-                Modifier.align(Alignment.BottomStart).padding(start = 16.dp).size(88.dp).clip(CircleShape).background(C.bg).padding(6.dp)
-            ) { Avatar(Store.name, 76.dp, Store.avatar) }
-          }
-          Column(Modifier.padding(horizontal = 16.dp)) {
-            Text(Store.name, color = C.white, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("${"%,d".format(Store.channels.sumOf { it.count })} messages archived", color = C.muted, fontSize = 13.sp)
-          }
-          Column(Modifier.padding(16.dp)) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.bg).clickable { Store.showSwitcher = true }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.SwitchAccount, null, tint = C.text)
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Switch Profiles", color = C.text, fontWeight = FontWeight.Medium)
-                    Text(Store.profiles.firstOrNull { it.id == Store.profileId }?.label ?: "", color = C.muted, fontSize = 12.sp)
-                }
-                Icon(Icons.Filled.ChevronRight, null, tint = C.muted)
-            }
-            Section("PROFILE")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.clickable {
-                    pickAvatar.launch(
-                        androidx.activity.result.PickVisualMediaRequest(
-                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
-                        )
-                    )
-                }) { Avatar(Store.name, 64.dp, Store.avatar) }
-                Spacer(Modifier.width(16.dp))
-                OutlinedTextField(
-                    name, { name = it; if (it.isNotBlank()) Store.updateName(it.trim()) },
-                    label = { Text("Display name") }, singleLine = true, modifier = Modifier.weight(1f),
-                )
-            }
-            Row {
-                TextButton({
-                    pickAvatar.launch(
-                        androidx.activity.result.PickVisualMediaRequest(
-                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
-                        )
-                    )
-                }) { Text("Choose avatar") }
-                if (Store.avatar != null) TextButton({ Store.updateAvatar(null) }) { Text("Remove", color = C.muted) }
-            }
-            Text("The export doesn't include your name or picture, so set them here.", color = C.muted, fontSize = 12.sp)
-
-            Section("NAME INDEXES")
-            Text(
-                "Each index.json maps conversation ids to names. Add more than one (for example from older exports) " +
-                    "and all of them are used for matching.",
-                color = C.muted, fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            if (Store.indexes.isEmpty()) Text("No index added", color = C.text)
-            Store.indexes.forEach { ix ->
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(C.side)
-                        .padding(start = 14.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Filled.ListAlt, null, tint = C.muted)
-                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                        Text(ix.label, color = C.white, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${"%,d".format(ix.count)} names · tap ↻ to update", color = C.muted, fontSize = 12.sp)
-                    }
-                    IconButton({ updatingIndex = ix.id; updateIndex.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
-                        Icon(Icons.Filled.Refresh, "Update with a newer index.json", tint = C.muted)
-                    }
-                    IconButton({ Store.removeIndex(ix.id) }) { Icon(Icons.Filled.Close, "Remove", tint = C.muted) }
-                }
-            }
-            TextButton(pickIndex) { Text("Add index.json") }
-            Text(
-                "For display names and @usernames, also add Account/user.json from the package. " +
-                    "Names for ${Store.friends} friends loaded. Re-add a conversation (with its channel.json) to link it to a user ID.",
-                color = C.muted, fontSize = 13.sp,
-            )
-            TextButton(pickIndex) { Text("Add user.json") }
-
-            Section("APPEARANCE")
-            Text("Theme", color = C.text, modifier = Modifier.padding(bottom = 8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Themes.forEach { p ->
-                    val sel = Store.palette.key == p.key
-                    val ring by androidx.compose.animation.animateColorAsState(if (sel) C.blurple else C.divider, label = "ring")
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier.size(52.dp).clip(CircleShape).border(3.dp, ring, CircleShape).padding(5.dp)
-                                .clip(CircleShape).background(p.bg).clickable { Store.updateTheme(p) },
-                            contentAlignment = Alignment.Center,
-                        ) { if (sel) Icon(Icons.Filled.Check, null, tint = if (p.light) Color.Black else Color.White) }
-                        Text(p.label, color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            SwitchRow("24-hour time", Store.use24h) { Store.update24h(it) }
-            SwitchRow("Compact message layout", Store.compact) { Store.updateCompact(it) }
-
-            Section("PHOTOS")
-            Text(
-                "Pick the folder where you keep photos you sent. Attachments with a matching filename show inline.",
-                color = C.muted, fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            val tree = Store.photoTree
-            Text(
-                when {
-                    tree == null -> "No folder chosen"
-                    Store.photosIndexing -> "Scanning folder…"
-                    else -> "${"%,d".format(Store.photos.size)} photos found"
-                },
-                color = C.text,
-            )
-            Row {
-                TextButton({ pickPhotos.launch(null) }) { Text(if (tree == null) "Choose folder" else "Change folder") }
-                if (tree != null) TextButton({ Store.updatePhotoTree(null) }) { Text("Clear", color = C.muted) }
-            }
-
-            Section("DATA")
-            val total = Store.channels.sumOf { it.count }
-            Text("${"%,d".format(total)} messages in ${Store.channels.size} chats", color = C.text)
-            Spacer(Modifier.height(8.dp))
-            BigButton("Import more", Icons.Filled.Add, onClick = onImport)
-            Spacer(Modifier.height(10.dp))
-            BigButton("Delete imported data", Icons.Filled.Delete, color = C.red) { confirmWipe = true }
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "Disread has no internet permission. Your messages are stored only in this app's private storage.",
-                color = C.muted, fontSize = 12.sp,
-            )
-          }
-        }
-    }
-
-    if (confirmWipe) AlertDialog(
-        onDismissRequest = { confirmWipe = false },
-        containerColor = C.bg,
-        title = { Text("Delete everything?", color = C.white) },
-        text = { Text("All imported chats are removed from this app. Your original export files aren't touched.", color = C.text) },
-        confirmButton = { TextButton({ Store.wipe(); confirmWipe = false }) { Text("Delete", color = C.red) } },
-        dismissButton = { TextButton({ confirmWipe = false }) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun Section(title: String) {
-    Text(
-        title, color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
-private fun SwitchRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable { onChange(!value) }.padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, color = C.text, modifier = Modifier.weight(1f))
-        Switch(value, onChange, colors = SwitchDefaults.colors(checkedTrackColor = C.blurple))
-    }
-}

@@ -1,12 +1,88 @@
 # Disread
 
-Private Android app for reading your Discord data package offline, in a Discord-style dark UI.
+**Read your Discord message history offline, in a Discord-style app.**
 
-- Import the package ZIP, the `Messages` folder, or individual `messages.json` / `messages.csv` files.
-- DMs and servers in a Discord-like sidebar; chats open at the newest message.
-- Search one chat or everything; jump to a date.
-- Attachment chips: tap to copy the link, long-press to share to Discord.
-- No internet permission. Data stays in the app's private storage.
+Disread is a private Android viewer for the data package Discord lets you download. It opens your DMs and server
+messages the way Discord shows them: server rail, DM list, swipeable panels, date dividers and formatting.
+It's read-only: there's no sending, replying or reacting.
 
-Built by GitHub Actions; signed APKs are published as Releases when the
-`SIGNING_KEYSTORE_B64` and `SIGNING_PASS` secrets are set.
+> Disread has **no internet permission**. Your messages are copied into the app's private storage and never leave your phone.
+
+---
+
+## 1. Get your Discord data
+
+1. In Discord, open **User Settings → Data & Privacy → Request all of my data**.
+2. Tick **Messages** (and **Account** if you want friends' display names), then submit.
+3. Discord emails you a download link, which can take a few days. Download the ZIP to your phone.
+
+## 2. Install Disread
+
+1. Open the latest release in **Releases** and download `Disread.apk`.
+2. Open it on your phone. If Android asks, allow installs from your browser or file app.
+3. Every new release installs over the old one and keeps your data.
+
+## 3. Import
+
+When you open Disread for the first time, choose one of two ways:
+
+| | What you pick | What happens |
+|---|---|---|
+| **Drop everything** | The whole package: the ZIP, or the unzipped folder | Names, friends and every chat are imported. "Replace everything" (on by default) rebuilds the profile from the package. |
+| **Select & drop** | `index.json` first, then single conversations (`channel.json` + `messages.json`) | Only the chats you choose are added, with their real names. |
+
+There are three ways to choose the files:
+
+- **Browse phone storage (recommended):** Disread's own file browser. Tap a `.zip` to import it, or open a folder and tap
+  **Use this folder** (folders of any depth work). Use the search bar to find your export. Android asks for file access once.
+- **Open with a file app:** pick with Files, My Files or any file manager you have.
+- **Android picker:** the standard system picker, for a ZIP or a folder.
+
+A progress bar shows how far an import has got. If nothing could be read, an import report says what was found.
+
+**Names:** `index.json` gives each chat its name. Add `Account/user.json` too, for friends' display names and @usernames.
+You can load several indexes (for example from older exports) and update any of them later in
+**You → Data**.
+
+## 4. Using it
+
+- **Home:** the server rail is on the left, with DMs at the top. Each DM shows the last message and how long ago it was.
+- **Chats:** they open at your newest message. Swipe right for the sidebar and swipe left for the profile panel (user ID, message count,
+  first and last message, attachment counts). Long-press a DM to copy that person's Discord user ID.
+- **Search:** works like Discord's, with chat suggestions as you type and filters such as
+  `has:image`, `has:link`, `has:spoiler`, `in:name`, `before:2024-05-01`, `after:2023`, `during:2024-06`.
+  Search inside one chat with 🔍. Its ↑/↓ arrows step through matches and wrap around.
+- **Tabs in a chat:** Messages, Attachments and Spoilers. Each attachment has a "Jump to message" button.
+- **Media tab:** every attachment and spoiler across all chats.
+- **Attachments:** tap to copy the link, long-press to share it to Discord. Choose a photo folder in **You → Data**
+  and photos with matching filenames show inline. Tap one to view it full screen.
+- **Jump to date** is in the ⋮ menu of a chat. Disread reopens the chat and the spot you were last reading.
+
+## 5. Profiles
+
+Long-press the **You** tab, or use **You → Switch Profiles**, to keep separate archives, for example for two accounts. Each
+profile has its own chats, indexes, name and avatar. You can add, switch and delete profiles.
+
+## 6. Settings (You tab)
+
+- **Appearance:** Same as Device Theme; themes (Dark, Ash, Onyx, Sunset, Midnight Blue, Forest, Light); zoom level;
+  classic chat text size; 24-hour time; compact layout; DM list previews.
+- **Accessibility:** contrast and saturation (Android 12+), always underline links, on/off indicators on switches,
+  reduced motion (or follow your device).
+- **Privacy & App Lock:** lock Disread with a **PIN** or **PIN + fingerprint**. Choose how long you can be away before it
+  locks again. While the lock is on, the app is hidden in the recent-apps screen and screenshots are blocked.
+- **Data:** imports, name indexes, photo folder and "Delete imported data".
+
+## Privacy
+
+- No internet permission, no accounts, no analytics.
+- Data is stored in the app's private storage and removed when you delete it or uninstall the app.
+- File access is only used to read the export you choose.
+
+## Building
+
+Every push to `main` is built by GitHub Actions. Signed releases are published when the repository secrets
+`SIGNING_KEYSTORE_B64` and `SIGNING_PASS` hold Disread's signing key, and the workflow checks that the certificate
+matches before releasing. Without them, the build is signed with a throwaway key and nothing is released.
+
+Disread isn't affiliated with Discord. It only reads the data package you download from them.

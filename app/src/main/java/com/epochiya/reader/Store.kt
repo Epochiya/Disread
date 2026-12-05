@@ -55,10 +55,84 @@ object Store {
     private fun suffix(id: String) = if (id == "default") "" else "_$id"
     private val avatarFile get() = File(app.filesDir, "avatar${suffix(profileId)}.png")
 
+    // ---- appearance & accessibility (shared by all profiles) ----
+    var followSystem by mutableStateOf(false); private set
+    var systemDark by mutableStateOf(true)
+    var zoom by mutableStateOf(1f); private set
+    var classicText by mutableStateOf(false); private set
+    var previews by mutableStateOf(true); private set
+    var underlineLinks by mutableStateOf(false); private set
+    var onOffIcons by mutableStateOf(false); private set
+    var reducedMotion by mutableStateOf(false); private set
+    var syncMotion by mutableStateOf(true); private set
+    var systemNoAnim by mutableStateOf(false)
+    var contrast by mutableStateOf(1f); private set
+    var saturation by mutableStateOf(1f); private set
+
+    /** The palette actually in use, after "Same as Device Theme". */
+    val active: Palette
+        get() = if (!followSystem) palette
+        else if (systemDark) (if (palette.light) Themes[0] else palette) else Themes.first { it.light }
+    val noMotion get() = reducedMotion || (syncMotion && systemNoAnim)
+
+    fun setFollowSystem(v: Boolean) { followSystem = v; global.edit().putBoolean("followSystem", v).apply() }
+    fun setZoom(v: Float) { zoom = v; global.edit().putFloat("zoom", v).apply() }
+    fun setClassicText(v: Boolean) { classicText = v; global.edit().putBoolean("classicText", v).apply() }
+    fun setPreviews(v: Boolean) { previews = v; global.edit().putBoolean("previews", v).apply() }
+    fun setUnderlineLinks(v: Boolean) { underlineLinks = v; global.edit().putBoolean("underline", v).apply() }
+    fun setOnOffIcons(v: Boolean) { onOffIcons = v; global.edit().putBoolean("onoff", v).apply() }
+    fun setReducedMotion(v: Boolean) { reducedMotion = v; global.edit().putBoolean("reducedMotion", v).apply() }
+    fun setSyncMotion(v: Boolean) { syncMotion = v; global.edit().putBoolean("syncMotion", v).apply() }
+    fun setContrast(v: Float) { contrast = v; global.edit().putFloat("contrast", v).apply() }
+    fun setSaturation(v: Float) { saturation = v; global.edit().putFloat("saturation", v).apply() }
+
+    // ---- app lock ----
+    var lockMode by mutableStateOf("off"); private set      // off | pin | bio
+    var lockAfter by mutableStateOf(0L); private set         // ms away before locking again
+    var locked by mutableStateOf(false)
+    var pinLength = 4; private set
+    private var leftAt = 0L
+
+    private fun hash(pin: String, salt: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+
+    fun setPin(pin: String, mode: String) {
+        val salt = java.util.UUID.randomUUID().toString()
+        global.edit().putString("pinSalt", salt).putString("pinHash", hash(pin, salt)).putInt("pinLen", pin.length)
+            .putString("lock", mode).apply()
+        pinLength = pin.length; lockMode = mode
+    }
+    fun setLockMode(mode: String) { lockMode = mode; global.edit().putString("lock", mode).apply() }
+    fun hasPin() = global.contains("pinHash")
+    fun checkPin(pin: String) = hash(pin, global.getString("pinSalt", "") ?: "") == global.getString("pinHash", null)
+    fun disableLock() { global.edit().remove("pinHash").remove("pinSalt").putString("lock", "off").apply(); lockMode = "off"; locked = false }
+    fun setLockAfter(ms: Long) { lockAfter = ms; global.edit().putLong("lockAfter", ms).apply() }
+    fun onLeave() { leftAt = System.currentTimeMillis() }
+    fun onReturn() {
+        if (lockMode != "off" && leftAt > 0 && System.currentTimeMillis() - leftAt >= lockAfter) locked = true
+        leftAt = 0
+    }
+
     fun init(ctx: Context) {
         if (::db.isInitialized) return
         app = ctx.applicationContext
         global = app.getSharedPreferences("app", Context.MODE_PRIVATE)
+        followSystem = global.getBoolean("followSystem", false)
+        zoom = global.getFloat("zoom", 1f)
+        classicText = global.getBoolean("classicText", false)
+        previews = global.getBoolean("previews", true)
+        underlineLinks = global.getBoolean("underline", false)
+        onOffIcons = global.getBoolean("onoff", false)
+        reducedMotion = global.getBoolean("reducedMotion", false)
+        syncMotion = global.getBoolean("syncMotion", true)
+        contrast = global.getFloat("contrast", 1f)
+        saturation = global.getFloat("saturation", 1f)
+        lockMode = global.getString("lock", "off") ?: "off"
+        lockAfter = global.getLong("lockAfter", 0L)
+        pinLength = global.getInt("pinLen", 4)
+        locked = lockMode != "off"
+        systemNoAnim = android.provider.Settings.Global.getFloat(app.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         val old = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         // appearance is shared by all profiles
         use24h = global.getBoolean("24h", old.getBoolean("24h", false))
