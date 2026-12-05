@@ -1,7 +1,12 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- speech bubble -->
+    <!-- chat bubble -->
     <path android:fillColor="#FFFFFF"
-        android:pathData="M34,36 h40 a6,6 0 0 1 6,6 v22 a6,6 0 0 1 -6,6 h-24 l-10,9 v-9 h-6 a6,6 0 0 1 -6,-6 v-22 a6,6 0 0 1 6,-6z" />
-    <path android:fillColor="#5865F2" android:pathData="M42,47 h24 v4 h-24z M42,55 h16 v4 h-16z" />
+        android:pathData="M38,30 H70 A10,10 0 0 1 80,40 V60 A10,10 0 0 1 70,70 H50 L37,80 L39,70 H38 A10,10 0 0 1 28,60 V40 A10,10 0 0 1 38,30 Z" />
+    <!-- { } : it reads JSON -->
+    <path android:strokeColor="#5865F2" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M48,38 C43.5,38 43,40 43,44 L43,46.5 C43,48.8 41.5,50 39,50 C41.5,50 43,51.2 43,53.5 L43,56 C43,60 43.5,62 48,62" />
+    <path android:strokeColor="#5865F2" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M60,38 C64.5,38 65,40 65,44 L65,46.5 C65,48.8 66.5,50 69,50 C66.5,50 65,51.2 65,53.5 L65,56 C65,60 64.5,62 60,62" />
+    <path android:fillColor="#5865F2" android:pathData="M54,50 m-2.6,0 a2.6,2.6 0 1 0 5.2,0 a2.6,2.6 0 1 0 -5.2,0" />
 </vector>

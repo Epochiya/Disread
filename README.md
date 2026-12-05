@@ -1,4 +1,4 @@
-# Reader
+# Disread
 
 Private Android app for reading your Discord data package offline, in a Discord-style dark UI.
 

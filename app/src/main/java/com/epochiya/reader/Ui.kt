@@ -339,7 +339,7 @@ private fun Onboarding(pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder:
             Icon(Icons.Filled.Forum, null, tint = Color.White, modifier = Modifier.size(44.dp))
         }
         Spacer(Modifier.height(20.dp))
-        Text("Welcome", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Welcome to Disread", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text("How do you want to add your Discord data?", color = C.muted, textAlign = TextAlign.Center)
         Spacer(Modifier.height(24.dp))
@@ -721,7 +721,7 @@ private fun EmptyState(onAddConvo: () -> Unit, pickFiles: () -> Unit, pickFolder
             Icon(Icons.Filled.Forum, null, tint = Color.White, modifier = Modifier.size(44.dp))
         }
         Spacer(Modifier.height(20.dp))
-        Text("Reader", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Disread", color = C.white, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
             "Open your Discord data package to read your messages offline. Nothing leaves this phone.",
@@ -1780,7 +1780,7 @@ private fun SettingsScreen(onBack: (() -> Unit)?, onImport: () -> Unit, pickInde
             BigButton("Delete imported data", Icons.Filled.Delete, color = C.red) { confirmWipe = true }
             Spacer(Modifier.height(16.dp))
             Text(
-                "Reader has no internet permission. Your messages are stored only in this app's private storage.",
+                "Disread has no internet permission. Your messages are stored only in this app's private storage.",
                 color = C.muted, fontSize = 12.sp,
             )
           }

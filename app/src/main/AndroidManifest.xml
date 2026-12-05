@@ -4,7 +4,7 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="Reader"
+        android:label="Disread"
         android:theme="@style/Theme.Reader">
         <activity
             android:name=".MainActivity"

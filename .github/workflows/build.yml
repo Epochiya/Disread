@@ -48,13 +48,13 @@ jobs:
               -storepass "$SIGNING_PASS" -keypass "$SIGNING_PASS" -dname CN=Throwaway
           fi
           "$BT/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
-          "$BT/apksigner" sign --ks "$KS" --ks-pass env:SIGNING_PASS --out Reader.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:SIGNING_PASS --out Disread.apk "$RUNNER_TEMP/aligned.apk"
           rm -f "$KS"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Reader
-          path: Reader.apk
+          name: Disread
+          path: Disread.apk
           if-no-files-found: error
 
       - name: Check the signing certificate
@@ -64,7 +64,7 @@ jobs:
           # Reader's own certificate. Anything else couldn't update installed copies.
           EXPECTED_CERT: 1e3f623de96f01a3c62ff880e8934fe51d77badaffac7b64177ae886690c81bd
         run: |
-          DIGEST=$("$BT/apksigner" verify --print-certs Reader.apk | grep -m1 'SHA-256 digest' | awk '{print $NF}')
+          DIGEST=$("$BT/apksigner" verify --print-certs Disread.apk | grep -m1 'SHA-256 digest' | awk '{print $NF}')
           echo "Signed with: $DIGEST"
           if [ "$DIGEST" = "$EXPECTED_CERT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "::error::Signing secret holds a different key. Not publishing."; exit 1; fi
@@ -75,5 +75,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v1.${{ github.run_number }}"
-          gh release create "$TAG" Reader.apk --title "Reader $TAG" \
-            --notes "Offline reader for your Discord data package." --target "${{ github.sha }}" --latest
+          gh release create "$TAG" Disread.apk --title "Disread $TAG" \
+            --notes "Disread: an offline viewer for your Discord data package." --target "${{ github.sha }}" --latest
