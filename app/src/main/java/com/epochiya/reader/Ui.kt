@@ -393,11 +393,13 @@ private fun TabsShell(
     pickIndex: () -> Unit, pickFiles: () -> Unit, pickFolder: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var info by remember(chat) { mutableStateOf(false) }
-    // swipe-from-left to go back, like Discord's push screens
+    // chat position while swiping back (0 = open, 1 = gone) and the side panel (0 = open, 1 = hidden)
     val drag = remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(chat) { drag.snapTo(0f) }
-    androidx.activity.compose.BackHandler(enabled = chat != null) { if (info) info = false else closeChat() }
+    val infoPos = remember { androidx.compose.animation.core.Animatable(1f) }
+    val springSpec = androidx.compose.animation.core.spring<Float>(dampingRatio = 1f, stiffness = 500f)
+    LaunchedEffect(chat) { if (chat != null) { drag.snapTo(0f); infoPos.snapTo(1f) } }
+    fun showInfo(open: Boolean) = scope.launch { if (Store.noMotion) infoPos.snapTo(if (open) 0f else 1f) else infoPos.animateTo(if (open) 0f else 1f, springSpec) }
+    androidx.activity.compose.BackHandler(enabled = chat != null) { if (infoPos.targetValue < 1f) showInfo(false) else closeChat() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat()
@@ -423,7 +425,8 @@ private fun TabsShell(
             visible = chat != null,
             enter = if (Store.noMotion) androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(0))
                 else androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it },
-            exit = if (Store.noMotion) androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(0))
+            // a swipe already moved the chat off screen, so don't animate it a second time
+            exit = if (Store.noMotion || drag.value > 0.5f) androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(0))
                 else androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(220)) { it },
         ) {
             var shown by remember { mutableStateOf(chat) }
@@ -437,44 +440,52 @@ private fun TabsShell(
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                             val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-                            var dx = 0f; var dy = 0f; var dragging = false
+                            var dx = 0f; var dy = 0f
+                            var mode = 0   // 0 undecided, 1 = swipe back (right), 2 = side panel (left / closing it)
+                            val panelOpen = infoPos.value < 0.5f
                             while (true) {
                                 val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                                 val c = ev.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!c.pressed) break
                                 val d = c.position - c.previousPosition
                                 tracker.addPosition(c.uptimeMillis, c.position)
-                                if (!dragging) {
+                                if (mode == 0) {
                                     dx += d.x; dy += d.y
-                                    if (dx > slop * 0.6f && dx > kotlin.math.abs(dy) * 0.8f) dragging = true
-                                    else if (dx < -slop || kotlin.math.abs(dy) > slop * 2.5f) break
+                                    val sideways = kotlin.math.abs(dx) > slop * 0.6f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 0.8f
+                                    if (sideways) mode = if (panelOpen || dx < 0) 2 else 1
+                                    else if (kotlin.math.abs(dy) > slop * 2.5f) break
                                 }
-                                if (dragging) {
+                                if (mode != 0) {
                                     c.consume()
-                                    val nv = (drag.value + d.x / w).coerceIn(0f, 1f)
-                                    scope.launch { drag.snapTo(nv) }
+                                    if (mode == 1) { val nv = (drag.value + d.x / w).coerceIn(0f, 1f); scope.launch { drag.snapTo(nv) } }
+                                    else { val nv = (infoPos.value + d.x / w).coerceIn(0f, 1f); scope.launch { infoPos.snapTo(nv) } }
                                 }
                             }
-                            if (dragging) {
-                                val v = tracker.calculateVelocity().x / w
+                            val v = tracker.calculateVelocity().x / w
+                            if (mode == 1) {
                                 if (v > 0.35f || drag.value > 0.3f) scope.launch { drag.animateTo(1f, androidx.compose.animation.core.tween(160)); closeChat() }
-                                else scope.launch { drag.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f)) }
+                                else scope.launch { drag.animateTo(0f, springSpec) }
+                            } else if (mode == 2) {
+                                val open = when { v < -0.35f -> true; v > 0.35f -> false; else -> infoPos.value < 0.7f }
+                                showInfo(open)
                             }
                         }
                     }
             ) {
                 ChatScreen(
                     id, jump, onJumpHandled = onJumpHandled, onBack = closeChat,
-                    onSearch = onSearchChat, onInfo = { info = true },
+                    onSearch = onSearchChat, onInfo = { showInfo(true) },
                 )
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = info,
-                    enter = androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(240)) { it },
-                    exit = androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(200)) { it },
-                ) {
-                    Column(Modifier.fillMaxSize().background(C.side)) {
-                        TopBar("Profile", onBack = { info = false })
-                        ChatInfo(id, onSearch = { info = false; onSearchChat() })
+                if (infoPos.value < 0.999f) {
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f * (1f - infoPos.value)))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showInfo(false) })
+                    Column(
+                        Modifier.fillMaxSize().padding(start = 48.dp)
+                            .graphicsLayer { translationX = infoPos.value * w; shadowElevation = 24f }
+                            .background(C.side)
+                    ) {
+                        TopBar("Details", onBack = { showInfo(false) }, navIcon = Icons.Filled.Close)
+                        ChatInfo(id, onSearch = { showInfo(false); onSearchChat() })
                     }
                 }
             }
