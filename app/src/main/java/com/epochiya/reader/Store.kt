@@ -75,16 +75,16 @@ object Store {
         else if (systemDark) (if (palette.light) Themes[0] else palette) else Themes.first { it.light }
     val noMotion get() = reducedMotion || (syncMotion && systemNoAnim)
 
-    fun setFollowSystem(v: Boolean) { followSystem = v; global.edit().putBoolean("followSystem", v).apply() }
-    fun setZoom(v: Float) { zoom = v; global.edit().putFloat("zoom", v).apply() }
-    fun setClassicText(v: Boolean) { classicText = v; global.edit().putBoolean("classicText", v).apply() }
-    fun setPreviews(v: Boolean) { previews = v; global.edit().putBoolean("previews", v).apply() }
-    fun setUnderlineLinks(v: Boolean) { underlineLinks = v; global.edit().putBoolean("underline", v).apply() }
-    fun setOnOffIcons(v: Boolean) { onOffIcons = v; global.edit().putBoolean("onoff", v).apply() }
-    fun setReducedMotion(v: Boolean) { reducedMotion = v; global.edit().putBoolean("reducedMotion", v).apply() }
-    fun setSyncMotion(v: Boolean) { syncMotion = v; global.edit().putBoolean("syncMotion", v).apply() }
-    fun setContrast(v: Float) { contrast = v; global.edit().putFloat("contrast", v).apply() }
-    fun setSaturation(v: Float) { saturation = v; global.edit().putFloat("saturation", v).apply() }
+    fun changeFollowSystem(v: Boolean) { followSystem = v; global.edit().putBoolean("followSystem", v).apply() }
+    fun changeZoom(v: Float) { zoom = v; global.edit().putFloat("zoom", v).apply() }
+    fun changeClassicText(v: Boolean) { classicText = v; global.edit().putBoolean("classicText", v).apply() }
+    fun changePreviews(v: Boolean) { previews = v; global.edit().putBoolean("previews", v).apply() }
+    fun changeUnderlineLinks(v: Boolean) { underlineLinks = v; global.edit().putBoolean("underline", v).apply() }
+    fun changeOnOffIcons(v: Boolean) { onOffIcons = v; global.edit().putBoolean("onoff", v).apply() }
+    fun changeReducedMotion(v: Boolean) { reducedMotion = v; global.edit().putBoolean("reducedMotion", v).apply() }
+    fun changeSyncMotion(v: Boolean) { syncMotion = v; global.edit().putBoolean("syncMotion", v).apply() }
+    fun changeContrast(v: Float) { contrast = v; global.edit().putFloat("contrast", v).apply() }
+    fun changeSaturation(v: Float) { saturation = v; global.edit().putFloat("saturation", v).apply() }
 
     // ---- app lock ----
     var lockMode by mutableStateOf("off"); private set      // off | pin | bio
@@ -103,11 +103,11 @@ object Store {
             .putString("lock", mode).apply()
         pinLength = pin.length; lockMode = mode
     }
-    fun setLockMode(mode: String) { lockMode = mode; global.edit().putString("lock", mode).apply() }
+    fun changeLockMode(mode: String) { lockMode = mode; global.edit().putString("lock", mode).apply() }
     fun hasPin() = global.contains("pinHash")
     fun checkPin(pin: String) = hash(pin, global.getString("pinSalt", "") ?: "") == global.getString("pinHash", null)
     fun disableLock() { global.edit().remove("pinHash").remove("pinSalt").putString("lock", "off").apply(); lockMode = "off"; locked = false }
-    fun setLockAfter(ms: Long) { lockAfter = ms; global.edit().putLong("lockAfter", ms).apply() }
+    fun changeLockAfter(ms: Long) { lockAfter = ms; global.edit().putLong("lockAfter", ms).apply() }
     fun onLeave() { leftAt = System.currentTimeMillis() }
     fun onReturn() {
         if (lockMode != "off" && leftAt > 0 && System.currentTimeMillis() - leftAt >= lockAfter) locked = true

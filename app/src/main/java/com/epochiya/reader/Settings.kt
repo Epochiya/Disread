@@ -213,14 +213,14 @@ private fun AppearancePage(onBack: () -> Unit) {
     if (themePage) { ThemePage { themePage = false }; return }
     SubPage("Appearance", onBack) {
         Group("Theme") {
-            ToggleRow("Same as Device Theme", Store.followSystem, "Match your device's light or dark mode.") { Store.setFollowSystem(it) }
+            ToggleRow("Same as Device Theme", Store.followSystem, "Match your device's light or dark mode.") { Store.changeFollowSystem(it) }
             GroupDivider()
             NavRow("Theme", Store.palette.label) { themePage = true }
         }
         Group("Zoom level", "Makes everything bigger or smaller.") {
-            SliderCard("Zoom level", Store.zoom, 0.75f..1.5f, 0.05f, 1f) { Store.setZoom(it) }
+            SliderCard("Zoom level", Store.zoom, 0.75f..1.5f, 0.05f, 1f) { Store.changeZoom(it) }
             GroupDivider()
-            ToggleRow("Classic chat text size", Store.classicText, "Uses a slightly smaller font size for chat text.") { Store.setClassicText(it) }
+            ToggleRow("Classic chat text size", Store.classicText, "Uses a slightly smaller font size for chat text.") { Store.changeClassicText(it) }
         }
         Group("Messages") {
             ToggleRow("24-hour time", Store.use24h) { Store.update24h(it) }
@@ -228,9 +228,9 @@ private fun AppearancePage(onBack: () -> Unit) {
             ToggleRow("Compact message layout", Store.compact) { Store.updateCompact(it) }
         }
         Group("DM List Message Previews") {
-            RadioRow("All Messages", Store.previews) { Store.setPreviews(true) }
+            RadioRow("All Messages", Store.previews) { Store.changePreviews(true) }
             GroupDivider()
-            RadioRow("None", !Store.previews) { Store.setPreviews(false) }
+            RadioRow("None", !Store.previews) { Store.changePreviews(false) }
         }
     }
 }
@@ -280,22 +280,22 @@ private fun ThemePage(onBack: () -> Unit) {
 private fun AccessibilityPage(onBack: () -> Unit) {
     SubPage("Accessibility", onBack) {
         Group(footer = "Adjust the contrast between foreground and background colors.") {
-            SliderCard("Contrast", Store.contrast, 0.5f..1.5f, 0.05f, 1f) { Store.setContrast(it) }
+            SliderCard("Contrast", Store.contrast, 0.5f..1.5f, 0.05f, 1f) { Store.changeContrast(it) }
         }
         Group(footer = "Reduce the saturation of colors within the app, for those with color sensitivities.") {
-            SliderCard("Saturation", Store.saturation, 0f..1f, 0.05f, 1f) { Store.setSaturation(it) }
+            SliderCard("Saturation", Store.saturation, 0f..1f, 0.05f, 1f) { Store.changeSaturation(it) }
         }
         if (android.os.Build.VERSION.SDK_INT < 31) Text("Contrast and saturation need Android 12 or newer.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         Group(footer = "Make links stand out more by underlining them.") {
-            ToggleRow("Always underline links", Store.underlineLinks) { Store.setUnderlineLinks(it) }
+            ToggleRow("Always underline links", Store.underlineLinks) { Store.changeUnderlineLinks(it) }
         }
         Group(footer = "On/off toggles will have icons.") {
-            ToggleRow("Show on/off indicators", Store.onOffIcons) { Store.setOnOffIcons(it) }
+            ToggleRow("Show on/off indicators", Store.onOffIcons) { Store.changeOnOffIcons(it) }
         }
         Group("Reduced Motion", "Reduce the amount and intensity of animations, like panel slides.") {
-            ToggleRow("Reduced Motion", Store.reducedMotion) { Store.setReducedMotion(it) }
+            ToggleRow("Reduced Motion", Store.reducedMotion) { Store.changeReducedMotion(it) }
             GroupDivider()
-            ToggleRow("Sync with Device Settings", Store.syncMotion) { Store.setSyncMotion(it) }
+            ToggleRow("Sync with Device Settings", Store.syncMotion) { Store.changeSyncMotion(it) }
         }
     }
 }
@@ -309,10 +309,10 @@ private fun PrivacyPage(onBack: () -> Unit) {
         Group("App Lock", "Locks Disread when it opens and when you come back to it. The app is also hidden in the recent apps screen.") {
             RadioRow("Off", Store.lockMode == "off") { Store.disableLock() }
             GroupDivider()
-            RadioRow("PIN", Store.lockMode == "pin") { if (Store.hasPin()) Store.setLockMode("pin") else settingPin = "pin" }
+            RadioRow("PIN", Store.lockMode == "pin") { if (Store.hasPin()) Store.changeLockMode("pin") else settingPin = "pin" }
             if (canBio) {
                 GroupDivider()
-                RadioRow("PIN + fingerprint", Store.lockMode == "bio") { if (Store.hasPin()) Store.setLockMode("bio") else settingPin = "bio" }
+                RadioRow("PIN + fingerprint", Store.lockMode == "bio") { if (Store.hasPin()) Store.changeLockMode("bio") else settingPin = "bio" }
             }
         }
         if (!canBio) Text("Fingerprint isn't set up on this phone.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
@@ -320,7 +320,7 @@ private fun PrivacyPage(onBack: () -> Unit) {
             Group("Lock again after leaving for") {
                 listOf(0L to "Immediately", 60_000L to "1 minute", 300_000L to "5 minutes", 1_800_000L to "30 minutes").forEachIndexed { i, (ms, label) ->
                     if (i > 0) GroupDivider()
-                    RadioRow(label, Store.lockAfter == ms) { Store.setLockAfter(ms) }
+                    RadioRow(label, Store.lockAfter == ms) { Store.changeLockAfter(ms) }
                 }
             }
             Group {
