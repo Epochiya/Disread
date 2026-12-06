@@ -48,19 +48,8 @@ There are no other permissions: no internet, contacts, location, camera or micro
 Copied user IDs, message text and attachment links are marked **sensitive**, so Android 13+ hides them in its clipboard
 preview.
 
-## Source and builds
-
-- The repository is private. Commits use a GitHub noreply address, and no personal data or secrets are committed.
-  Keystores (`*.jks`, `*.keystore`) and `local.properties` are git-ignored.
-- Release APKs are built by GitHub Actions and signed with Disread's own key, which is held only in encrypted
-  repository secrets. Before publishing, the workflow checks the signing certificate's fingerprint, so a release
-  signed with any other key is refused.
-- Release builds are minified with R8.
-
 ## Your part
 
-- Keep the signing key backup (`reader.jks` and its password) somewhere safe and offline. Anyone holding it could sign
-  an update.
 - Use the app lock if other people use your phone.
 - After importing, you can delete the downloaded package from your Downloads folder and revoke file access in Android
   settings. Disread keeps its own copy.

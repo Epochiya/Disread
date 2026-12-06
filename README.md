@@ -79,10 +79,10 @@ profile has its own chats, indexes, name and avatar. You can add, switch and del
 - Data is stored in the app's private storage and removed when you delete it or uninstall the app.
 - File access is only used to read the export you choose.
 
-## Building
+## Disclaimer
 
-Every push to `main` is built by GitHub Actions. Signed releases are published when the repository secrets
-`SIGNING_KEYSTORE_B64` and `SIGNING_PASS` hold Disread's signing key, and the workflow checks that the certificate
-matches before releasing. Without them, the build is signed with a throwaway key and nothing is released.
+Disread is an independent, unofficial project. It is not affiliated with, endorsed by, sponsored by or approved by
+Discord Inc. "Discord" and all related names, logos and trademarks belong to Discord Inc. Disread uses none of Discord's
+code, logos or fonts. It only reads the data package that Discord lets you download for yourself.
 
-Disread isn't affiliated with Discord. It only reads the data package you download from them.
+If you represent Discord Inc. and have a concern about this project, please open an issue and it will be addressed.
