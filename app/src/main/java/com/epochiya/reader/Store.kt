@@ -38,14 +38,27 @@ object Store {
     private val crashFile get() = File(app.filesDir, "last_crash.txt")
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
+        val started = System.currentTimeMillis()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            var restarted = false
             try {
                 val sw = java.io.StringWriter()
                 e.printStackTrace(java.io.PrintWriter(sw))
-                val head = "Disread ${try { app.packageManager.getPackageInfo(app.packageName, 0).versionName } catch (x: Exception) { "?" }} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n"
+                val version = try { app.packageManager.getPackageInfo(app.packageName, 0).versionName } catch (x: Exception) { "?" }
+                val head = "Disread $version · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n"
                 crashFile.writeText(head + sw.toString().take(12_000))
+                // Reopen with the report instead of "Disread keeps stopping" — unless it crashed right at startup (avoid a loop).
+                if (System.currentTimeMillis() - started > 4000) {
+                    val i = android.content.Intent(app, MainActivity::class.java)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    app.startActivity(i)
+                    restarted = true
+                }
             } catch (x: Throwable) {}
-            previous?.uncaughtException(thread, e)
+            if (restarted) {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                kotlin.system.exitProcess(10)
+            } else previous?.uncaughtException(thread, e)
         }
         lastCrash = try { crashFile.takeIf { it.exists() }?.readText() } catch (x: Throwable) { null }
     }

@@ -40,4 +40,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.biometric:biometric:1.1.0")
+    // biometric pulls in an old fragment library that rejects modern picker request codes (crash); use the current one
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
 }

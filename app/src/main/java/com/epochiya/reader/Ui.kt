@@ -1924,28 +1924,41 @@ private fun hasStorage(ctx: Context): Boolean =
 @Composable
 private fun CrashDialog(report: String, onDone: () -> Unit) {
     val ctx = LocalContext.current
-    AlertDialog(
-        onDismissRequest = onDone, containerColor = C.bg,
-        title = { Text("Disread crashed last time", color = C.white) },
-        text = {
-            Column {
-                Text("This error was saved only on your phone. Copy it and send it to get it fixed.", color = C.text, fontSize = 14.sp)
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.heightIn(max = 260.dp).clip(RoundedCornerShape(8.dp)).background(C.rail).verticalScroll(rememberScrollState()).padding(10.dp)) {
-                    Text(report, color = C.muted, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDone) {
+        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(C.bg).padding(20.dp)) {
+            Box(Modifier.size(48.dp).clip(CircleShape).background(C.red.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.BugReport, null, tint = C.red)
             }
-        },
-        confirmButton = {
-            TextButton({
-                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Disread crash", report))
-                Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+            Spacer(Modifier.height(12.dp))
+            Text("Something went wrong", color = C.white, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "Disread ran into a problem and reopened. Please send this report to the developer so it can be fixed. " +
+                    "It only contains technical details, no messages, and was saved only on this phone.",
+                color = C.text, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
+            )
+            Box(Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(10.dp)).background(C.rail).verticalScroll(rememberScrollState()).padding(10.dp)) {
+                Text(report, color = C.muted, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            }
+            Spacer(Modifier.height(14.dp))
+            BigButton("Send report to developer", Icons.Filled.Share) {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "Disread crash report")
+                    .putExtra(Intent.EXTRA_TEXT, report)
+                try { ctx.startActivity(Intent.createChooser(send, "Send report")) } catch (e: Exception) {}
                 onDone()
-            }) { Text("Copy") }
-        },
-        dismissButton = { TextButton(onDone) { Text("Dismiss") } },
-    )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton({
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Disread crash report", report))
+                    Toast.makeText(ctx, "Report copied", Toast.LENGTH_SHORT).show()
+                    onDone()
+                }) { Text("Copy") }
+                TextButton(onDone) { Text("Dismiss", color = C.muted) }
+            }
+        }
+    }
 }
 
 /** Discord-style account switcher, one entry per profile (separate data and settings). */
